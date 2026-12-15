@@ -1,0 +1,28 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: MShields1986 <matthew.shields.1986@gmail.com>
+Date: Sun, 13 Dec 2026 01:29:34 +0000
+Subject: [PATCH 02/19] Fix out-of-bounds read of marshal_type_shift for custom
+ types (P2)
+
+marshal_type_shift has 64 entries but was indexed with custom (struct /
+enum) type ids. Found by AddressSanitizer.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01KYvZuTCttjaf1UC5SpvkzY
+---
+ marshal_pack_struct.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/marshal_pack_struct.c b/marshal_pack_struct.c
+index a347565..f875e09 100644
+--- a/marshal_pack_struct.c
++++ b/marshal_pack_struct.c
+@@ -286,7 +286,7 @@ size_t marshal_member_pack(uint8 *data, MarshalTypeID type, uint32 vector, char
+ 		}
+ 	}
+ 
+-	type_size = marshal_type_shift[type];
++	type_size = type < 64 ? marshal_type_shift[type] : 0; /* PATCH 2: OOB read for custom types */
+ 	if(default_value)
+ 	{
+ 		array_size = vector;

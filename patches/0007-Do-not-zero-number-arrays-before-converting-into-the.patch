@@ -1,0 +1,111 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: MShields1986 <matthew.shields.1986@gmail.com>
+Date: Sun, 13 Dec 2026 01:29:34 +0000
+Subject: [PATCH 07/19] Do not zero number arrays before converting into them
+ (P6)
+
+marshal_transform_allocate_defer memset every deferred allocation and the
+following conversion then overwrote it, an extra full pass over large
+payloads (~330 us for a 6 MB image). Number allocations are no longer
+cleared up front; the conversion ops zero only a tail they do not write.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01KYvZuTCttjaf1UC5SpvkzY
+---
+ marshal_transform_allocation.c |  5 ++++-
+ marshal_transform_execute.c    | 10 ++++++++++
+ 2 files changed, 14 insertions(+), 1 deletion(-)
+
+diff --git a/marshal_transform_allocation.c b/marshal_transform_allocation.c
+index f4f84c8..6a9d1ff 100644
+--- a/marshal_transform_allocation.c
++++ b/marshal_transform_allocation.c
+@@ -58,7 +58,10 @@ boolean marshal_transform_allocate_defer(MarshalHandleHeader *handle, uint8 *inp
+ 	}else
+ 	{
+ 		a->pointer_to = *output_pointer = marshal_allocation_allocate_raw(handle, elements * size_of, type, allocation_id, NULL, 0);
+-		if(a->pointer_to != NULL)
++		/* PATCH 6: struct allocations are already zeroed by marshal_allocation_allocate_raw (patch 5) and number
++		   allocations are fully written by the following conversion, which zeroes any unwritten tail
++		   (MARSHAL_ZERO_TAIL). Skipping the memset avoids a full extra pass over large arrays. */
++		if(a->pointer_to != NULL && !MARSHAL_TYPE_IS_STRUCT(type) && !(type < MARSHAL_TYPE_END_OF_NUMBERS))
+ 			memset(a->pointer_to, 0, elements * size_of);
+ 		a->allocation_id = *allocation_id;
+ 	}
+diff --git a/marshal_transform_execute.c b/marshal_transform_execute.c
+index c0358aa..3cff4aa 100644
+--- a/marshal_transform_execute.c
++++ b/marshal_transform_execute.c
+@@ -3,6 +3,8 @@
+ #include "forge.h"
+ #include "marshal.h"
+ #include "marshal_transform_internal.h"
++/* PATCH 6: zero the part of a deferred number allocation that a conversion did not write */
++#define MARSHAL_ZERO_TAIL(code) do { if(write_indirected != write && alloc_size > size) memset(&write_indirected[size << marshal_type_shift[((code) >> 4) & 0xF]], 0, (alloc_size - size) << marshal_type_shift[((code) >> 4) & 0xF]); } while(0)
+ 
+ 
+ uint32 mararshal_transform_execute_instruction_size_table[MARSHAL_OP_DYNAMIC_START] = {
+@@ -711,6 +713,7 @@ boolean mararshal_transform_execute_struct(MarshalHandleHeader *from, MarshalHan
+ 							printf("   - write offset %u\n", write - write_base);
+ #endif
+ 						marshal_generated_conversion_read_write(read_indirected, write_indirected, (uint8)(from_type | (to_type << 4)), size);
++						MARSHAL_ZERO_TAIL((uint8)(from_type | (to_type << 4)));
+ 					}
+ 					if(write_indirected == write)
+ 						write += set_size_to << marshal_type_shift[to_type];
+@@ -757,6 +760,7 @@ boolean mararshal_transform_execute_struct(MarshalHandleHeader *from, MarshalHan
+ 							printf("   - write offset %u\n", write - write_base);
+ #endif
+ 						marshal_generated_conversion_write(read_indirected, write_indirected, (uint8)(from_type | (to_type << 4)), size);
++						MARSHAL_ZERO_TAIL((uint8)(from_type | (to_type << 4)));
+ 					}
+ 					if(write_indirected == write)
+ 						write += set_size_to << marshal_type_shift[to_type];
+@@ -804,6 +808,7 @@ boolean mararshal_transform_execute_struct(MarshalHandleHeader *from, MarshalHan
+ 							printf("   - write offset %u\n", write - write_base);
+ #endif
+ 						marshal_generated_conversion_read_write(read_indirected, write_indirected, conversion, size);
++						MARSHAL_ZERO_TAIL(conversion);
+ 					}
+ 					if(write_indirected == write)
+ 						write += set_size_to << marshal_type_shift[*op >> 4];
+@@ -856,6 +861,7 @@ boolean mararshal_transform_execute_struct(MarshalHandleHeader *from, MarshalHan
+ 							printf("   - write offset %u\n", write - write_base);
+ #endif
+ 						marshal_generated_conversion_write(read_indirected, write_indirected, conversion, size);
++						MARSHAL_ZERO_TAIL(conversion);
+ 					}
+ 					if(write_indirected == write)
+ 						write += set_size_to << marshal_type_shift[*op >> 4];
+@@ -912,6 +918,7 @@ boolean mararshal_transform_execute_struct(MarshalHandleHeader *from, MarshalHan
+ 							i64_array[MARSHAL_TIEP_SUBTRACT],
+ 							i64_array[MARSHAL_TIEP_SECOND_MULT],
+ 							i64_array[MARSHAL_TIEP_SECOND_DIV]);
++						MARSHAL_ZERO_TAIL(conversion);
+ 					}
+ 					op += sizeof(int64) * MARSHAL_TIEP_COUNT;
+ 					from_type = to_type = fold_count = 0;
+@@ -938,6 +945,7 @@ boolean mararshal_transform_execute_struct(MarshalHandleHeader *from, MarshalHan
+ 							i64_array[MARSHAL_TIEP_SUBTRACT],
+ 							i64_array[MARSHAL_TIEP_SECOND_MULT],
+ 							i64_array[MARSHAL_TIEP_SECOND_DIV]);
++						MARSHAL_ZERO_TAIL(conversion);
+ 					}
+ 					op += sizeof(int64) * MARSHAL_TIEP_COUNT;
+ 					from_type = to_type = fold_count = 0;
+@@ -1012,6 +1020,7 @@ boolean mararshal_transform_execute_struct(MarshalHandleHeader *from, MarshalHan
+ 						memcpy(&value_d, op, sizeof(double));
+ 						memcpy(&value_d2, &op[sizeof(double)], sizeof(double));
+ 						marshal_generated_conversion_read_write_real(read_indirected, write_indirected, conversion, size, value_d, value_d2);
++						MARSHAL_ZERO_TAIL(conversion);
+ 					}
+ 					op += sizeof(double) * 2;
+ 					from_type = to_type = fold_count = 0;
+@@ -1056,6 +1065,7 @@ boolean mararshal_transform_execute_struct(MarshalHandleHeader *from, MarshalHan
+ 						memcpy(&value_d, op, sizeof(double));
+ 						memcpy(&value_d2, &op[sizeof(double)], sizeof(double));
+ 						marshal_generated_conversion_write_real(read_indirected, write_indirected, conversion, size, value_d, value_d2);
++						MARSHAL_ZERO_TAIL(conversion);
+ 					}
+ 					op += sizeof(double) * 2;
+ 					from_type = to_type = fold_count = 0;

@@ -1,0 +1,37 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: MShields1986 <matthew.shields.1986@gmail.com>
+Date: Sun, 13 Dec 2026 13:19:07 +0000
+Subject: [PATCH 18/19] marshal_inbuffer.h: extern "C" guards so C++ callers
+ link
+
+marshal.h has no extern "C" of its own, so the in-buffer API (and
+marshal.h when included through it) was name-mangled when used from C++.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01KYvZuTCttjaf1UC5SpvkzY
+---
+ marshal_inbuffer.h | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/marshal_inbuffer.h b/marshal_inbuffer.h
+index 0050aa7..9aa72a0 100644
+--- a/marshal_inbuffer.h
++++ b/marshal_inbuffer.h
+@@ -24,6 +24,9 @@
+ */
+ #ifndef MARSHAL_INBUFFER_H
+ #define MARSHAL_INBUFFER_H
++#ifdef __cplusplus /* marshal.h has no extern "C" of its own */
++extern "C" {
++#endif
+ #ifndef MARSHAL_TYPE_ROOT_STRUCT /* marshal.h has no include guard */
+ #include "marshal.h"
+ #endif
+@@ -71,4 +74,7 @@ extern size_t marshal_handle_in_buffer_next_size(MarshalHandleHeader *h);
+ /* After finish returned 0: a buffer size that is guaranteed to fit the same message when it is built
+    again with marshal_handle_create_in_buffer + marshal_transform (includes worst-case alignment padding). */
+ extern size_t marshal_handle_in_buffer_retry_size(MarshalHandleHeader *h);
++#ifdef __cplusplus
++}
++#endif
+ #endif

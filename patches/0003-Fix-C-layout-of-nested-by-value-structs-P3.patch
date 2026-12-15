@@ -1,0 +1,38 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: MShields1986 <matthew.shields.1986@gmail.com>
+Date: Sun, 13 Dec 2026 01:29:34 +0000
+Subject: [PATCH 03/19] Fix C layout of nested by-value structs (P3)
+
+marshal_parser_structure_sizeof had a lookup loop whose result was never
+stored, so nested by-value structs got size/alignment 0 and every
+following member of the memory layout had the wrong offset. Store the
+computed size and alignment on the matching type.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01KYvZuTCttjaf1UC5SpvkzY
+---
+ marshal_parser.c | 9 ++++-----
+ 1 file changed, 4 insertions(+), 5 deletions(-)
+
+diff --git a/marshal_parser.c b/marshal_parser.c
+index 2ba131c..7b2575d 100644
+--- a/marshal_parser.c
++++ b/marshal_parser.c
+@@ -484,13 +484,12 @@ MarshalSizeAlignment marshal_parser_structure_sizeof(MarshalParserMember *member
+ 	sum.size_of = MARSHAL_ALIGN_TO_MINUS_ONE(sum.size_of, sum.alignment);
+ 
+ 
+-	for(i = 0; i < buffers->type_count; i++)
++	for(i = 0; i < buffers->type_count; i++) /* PATCH 3: record the computed C size/alignment so nested-by-value structs are laid out correctly (was a dead lookup) */
+ 	{
+-		if(buffers->types[i].shared.member.type_id == member->id)
++		if(buffers->types[i].shared.member.type_id == member->type)
+ 		{
+-			output.size_of = buffers->types[i].shared.member.size;
+-			output.alignment = buffers->types[i].shared.member.alignment;
+-			break;
++			buffers->types[i].shared.member.size = (uint32)sum.size_of;
++			buffers->types[i].shared.member.alignment = (uint8)sum.alignment;
+ 		}
+ 	}
+ 	member->size_of = sum.size_of;

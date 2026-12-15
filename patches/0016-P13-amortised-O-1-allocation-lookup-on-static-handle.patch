@@ -1,0 +1,168 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: MShields1986 <matthew.shields.1986@gmail.com>
+Date: Sun, 13 Dec 2026 11:03:48 +0000
+Subject: [PATCH 16/19] P13: amortised O(1) allocation lookup on static handles
+
+marshal_handle_parse_allocation_find() scanned the allocation section from
+the start on every call, so reading a message with N allocations (struct
+sequences with nested strings and structs: TFMessage, MarkerArray,
+JointState) cost O(N^2): 67 ms to copy out a 1000-transform TFMessage, and
+0.67 s for a 1000-marker MarkerArray.
+
+For static handles (records cannot move, no inserts) the scan now resumes
+at the record after the previous hit and wraps around. Lookups in roughly
+creation order, which is what transforms and depth-first readers do,
+become O(1) amortised. The hint is only ever set to a record boundary and
+is reset in marshal_handle_create_static(). Other handles are unchanged.
+
+Adds tests/allocation_lookup_test.c.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01KYvZuTCttjaf1UC5SpvkzY
+---
+ README.md                      |  1 +
+ marshal_handle.c               | 27 ++++++++++++++++++++++
+ marshal_internal.h             |  1 +
+ tests/CMakeLists.txt           |  3 ++-
+ tests/allocation_lookup_test.c | 42 ++++++++++++++++++++++++++++++++++
+ 5 files changed, 73 insertions(+), 1 deletion(-)
+ create mode 100644 tests/allocation_lookup_test.c
+
+diff --git a/README.md b/README.md
+index e158561..9ed93ab 100644
+--- a/README.md
++++ b/README.md
+@@ -28,6 +28,7 @@ and run the tests. Each patch is its own commit, so the bug fixes can also be se
+ | P7 | bug | stack buffer overflow in transforms with more than 1024 deferred allocations |
+ | P11 | bug | by-value struct arrays (`Point p[3];`) converted only their first element |
+ | P12 | bug | in-line arrays over 256 bytes (`double c[36];`) were silently truncated, as the member size is stored in one byte; the parser now rejects them, and parser completion errors are no longer ignored |
++| P13 | perf | allocation lookups scanned the whole allocation section from the start, making reads of messages with many allocations O(N²) (1000-element `TFMessage`: 67 ms copy-out); static handles now resume from the previous hit |
+ | P6 | perf | no redundant `memset` of number arrays before converting into them |
+ | P8 | perf | native (memcpy) same-type conversions on little-endian targets |
+ | P9 | perf | hash index for the transform allocation list (O(n^2) -> O(n) in allocation count) |
+diff --git a/marshal_handle.c b/marshal_handle.c
+index 8c4a6f4..9dce7c1 100644
+--- a/marshal_handle.c
++++ b/marshal_handle.c
+@@ -135,6 +135,7 @@ MarshalHandleHeader *marshal_handle_create_static(MarshalHandleHeader *stack_han
+ 				MARSHAL_HF_STACK_HEADER |
+ 				MARSHAL_HF_INVALID_HEADER_SIGNATURE;
+ 	h->memory_layout = FALSE;
++	h->allocation_find_hint = 0;
+ 	h->pool_memory.used = h->pool_memory.allocated = size & ~0x80000000;
+ 	h->pool_memory.next = NULL;
+ #ifdef MARSHAL_VIRTUALIZATION_ENABLED
+@@ -911,6 +912,32 @@ uint8 *marshal_handle_parse_allocation_find(MarshalHandleHeader *h, uint32 conte
+ 	uint32 id;
+ 	uint8 *data;
+ 	section = &h->sections[MARSHAL_BT_ALLOCATION];
++	/* PATCH 13: every lookup used to scan the allocation section from the start, so reading a message
++	   with N allocations (e.g. a sequence of 1000 structs, each with nested allocations) cost O(N^2).
++	   In a static handle the records never move, so resume the scan where the previous lookup ended
++	   and wrap around: lookups made in (roughly) creation order become O(1) amortised. The hint is
++	   only ever set to a record boundary. */
++	if((h->flags & MARSHAL_HF_STATIC_DATA) && section->inserts == NULL && section->size != 0)
++	{
++		size_t start, pos;
++		start = pos = h->allocation_find_hint < section->size ? h->allocation_find_hint : 0;
++		do
++		{
++			data = &section->base_pointer[pos];
++			add = MARSHAL_PACK_ALLOCATION_UNPACK_SIZE_GET(data);
++			if(MARSHAL_PACK_ALLOCATION_ID_GET(data) == content_id)
++			{
++				h->allocation_find_hint = pos + add < section->size ? pos + add : 0;
++				return data;
++			}
++			if(add == 0)
++				return NULL;
++			pos += add;
++			if(pos >= section->size)
++				pos = 0;
++		}while(pos != start);
++		return NULL;
++	}
+ 	progress = 0;
+ 	base_pos = 0;
+ 	p = &section->inserts;
+diff --git a/marshal_internal.h b/marshal_internal.h
+index 888036b..a88ddc2 100644
+--- a/marshal_internal.h
++++ b/marshal_internal.h
+@@ -147,6 +147,7 @@ typedef struct{
+ 	void *(*virtualization_func)(MarshalAllocationID allocation_id, size_t *content_size, MarshalTypeID *type, uint32 dimensions[MARSHAL_LIMIT_ALLOCATION_DIMENSIONS_FOLD_MAX], uint *dimension_fold_count, uint command, void *user);
+ #endif
+ 	uint32 aligned_allocations; /* PATCH 10: number of allocations placed with MARSHAL_HF_ALIGN_ALLOCATIONS eligibility (only maintained when that flag is set) */
++	size_t allocation_find_hint; /* PATCH 13: offset in the allocation section where the next lookup starts (static handles only) */
+ 	MarshalPoolHeader pool_memory; /* must always be last */
+ }MarshalHandleHeader;
+ 
+diff --git a/tests/CMakeLists.txt b/tests/CMakeLists.txt
+index 082ec93..a9004c3 100644
+--- a/tests/CMakeLists.txt
++++ b/tests/CMakeLists.txt
+@@ -3,7 +3,7 @@ function(marshal_program name)
+ 	target_link_libraries(${name} PRIVATE marshal::marshal)
+ endfunction()
+ 
+-foreach(t inbuffer_test many_alloc_test loan_test probe_transform fixed_array_test inline_array_limit_test float_bench)
++foreach(t inbuffer_test many_alloc_test loan_test probe_transform fixed_array_test inline_array_limit_test allocation_lookup_test float_bench)
+ 	marshal_program(${t})
+ endforeach()
+ 
+@@ -14,6 +14,7 @@ add_test(NAME many_allocations_20000 COMMAND many_alloc_test 20000)
+ add_test(NAME loaned_publish COMMAND loan_test 3)
+ add_test(NAME fixed_and_struct_arrays COMMAND fixed_array_test)
+ add_test(NAME inline_array_limit COMMAND inline_array_limit_test)
++add_test(NAME allocation_lookup COMMAND allocation_lookup_test)
+ foreach(case RANGE 1 9)
+ 	add_test(NAME transform_probe_${case} COMMAND probe_transform ${case})
+ 	set_tests_properties(transform_probe_${case} PROPERTIES PASS_REGULAR_EXPRESSION "transform OK" FAIL_REGULAR_EXPRESSION "FAIL")
+diff --git a/tests/allocation_lookup_test.c b/tests/allocation_lookup_test.c
+new file mode 100644
+index 0000000..a6158b7
+--- /dev/null
++++ b/tests/allocation_lookup_test.c
+@@ -0,0 +1,42 @@
++/* PATCH 13 regression: allocation lookups on static handles resume from the previous hit. Every
++   allocation must still be found, in any lookup order (forward, reverse, strided, i.e. wrap-arounds),
++   with the same content as the (linear scan) lookup on the original non-static handle; unknown IDs
++   must return NULL. */
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include "marshal.h"
++
++typedef struct { char *name; double v[3]; } Item;
++typedef struct { Item *items; unsigned count; } Root;
++static const char *schema =
++	"struct{\n\tchar *name;\n\tdouble v[3];\n}Item;\n"
++	"struct{\n\tItem *[count]items;\n\tuint32 count;\n}root;\n";
++
++int main(void)
++{
++	enum { N = 500 };
++	static Item items[N]; static char names[N][16]; Root r = {items, N};
++	MarshalHandleHeader *l, *h, st, *s; void *to_m; uint8 *buf; size_t size, off = 0, cs;
++	MarshalAllocationID ids[4 * N]; MarshalTypeID type; uint n = 0, i, k, bad = 0;
++	for(i = 0; i < N; i++) { snprintf(names[i], sizeof names[i], "item_%u", i); items[i].name = names[i]; items[i].v[0] = i; items[i].v[1] = -1.0 * i; items[i].v[2] = 0.5; }
++	l = marshal_parser_from_c_code((char *)schema, 0, TRUE); h = marshal_parser_from_c_code((char *)schema, 1 << 16, FALSE);
++	to_m = marshal_transform_create(l, h, TRUE, FALSE);
++	if(!marshal_transform(to_m, l, h, (uint8 *)&r, NULL)) { printf("transform failed\n"); return 1; }
++	while(n < 4 * N) { MarshalAllocationID id = marshal_allocation_iterator(h, &off, &cs, &type); if(id == MARSHAL_ALLOCATION_NULL) break; ids[n++] = id; }
++	size = marshal_handle_write_buffer_size(h); buf = malloc(size); marshal_handle_write_buffer(h, buf);
++	s = marshal_handle_create_static(&st, buf, size, MARSHAL_VL_VERIFY);
++	if(!s || n < N) { printf("setup failed (%u allocations)\n", n); return 1; }
++	for(k = 0; k < 3; k++)
++		for(i = 0; i < n; i++)
++		{
++			uint j = k == 0 ? i : k == 1 ? n - 1 - i : (i * 37) % n; /* forward, reverse, strided (n is not a multiple of 37) */
++			size_t a = 0, b = 0; uint8 *pa = marshal_allocation_get(h, ids[j], &a, NULL, NULL, NULL), *pb = marshal_allocation_get(s, ids[j], &b, NULL, NULL, NULL);
++			if(!pa || !pb || a != b || memcmp(pa, pb, a)) { if(bad++ < 5) printf("allocation %u differs (order %u)\n", ids[j], k); }
++		}
++	if(marshal_allocation_get(s, 0x7FFFFFF0, &cs, NULL, NULL, NULL) != NULL) { printf("unknown id found\n"); bad++; }
++	if(marshal_allocation_get(s, ids[n / 2], &cs, NULL, NULL, NULL) == NULL) { printf("lookup after a miss failed\n"); bad++; }
++	marshal_transform_destroy(to_m); marshal_handle_free(l); marshal_handle_free(h); free(buf);
++	printf("%u allocations, %s\n", n, bad ? "FAIL" : "allocation_lookup_test: ok");
++	return bad != 0;
++}

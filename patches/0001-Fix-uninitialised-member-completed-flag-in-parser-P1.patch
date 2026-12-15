@@ -1,0 +1,29 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: MShields1986 <matthew.shields.1986@gmail.com>
+Date: Sun, 13 Dec 2026 01:29:34 +0000
+Subject: [PATCH 01/19] Fix uninitialised member "completed" flag in parser
+ (P1)
+
+The ';' handler initialises a new struct member without setting
+m->completed. MSVC debug builds fill the stack with 0xCC so it happened to
+be non-zero; with GCC/Clang every schema failed with "Structure with no
+members".
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01KYvZuTCttjaf1UC5SpvkzY
+---
+ marshal_parser.c | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/marshal_parser.c b/marshal_parser.c
+index a9b206f..2ba131c 100644
+--- a/marshal_parser.c
++++ b/marshal_parser.c
+@@ -861,6 +861,7 @@ boolean marshal_parser(char *text, MarshalParseBuffers *buffers)
+ 			m->included = MARSHAL_PMI_INCLUDE;
+ 			m->member_count = 1;
+ 			m->indirection_expressions = NULL;
++			m->completed = TRUE; /* PATCH 1: was uninitialised */
+ 
+ 		} else
+ 		{

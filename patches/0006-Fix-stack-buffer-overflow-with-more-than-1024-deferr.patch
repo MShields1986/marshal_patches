@@ -1,0 +1,44 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: MShields1986 <matthew.shields.1986@gmail.com>
+Date: Sun, 13 Dec 2026 01:29:34 +0000
+Subject: [PATCH 06/19] Fix stack buffer overflow with more than 1024 deferred
+ allocations (P7)
+
+When the transform allocation list outgrows its 1024 entry stack buffer
+the old code copied in the wrong direction and from the wrong pointer.
+Any message with more than 1024 strings / nested arrays corrupted the
+stack (confirmed with AddressSanitizer).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01KYvZuTCttjaf1UC5SpvkzY
+---
+ marshal_transform_allocation.c | 7 +++----
+ 1 file changed, 3 insertions(+), 4 deletions(-)
+
+diff --git a/marshal_transform_allocation.c b/marshal_transform_allocation.c
+index 6411703..f4f84c8 100644
+--- a/marshal_transform_allocation.c
++++ b/marshal_transform_allocation.c
+@@ -30,10 +30,11 @@ boolean marshal_transform_allocate_defer(MarshalHandleHeader *handle, uint8 *inp
+ 		limit <<= 2;
+ 	if(count == limit)
+ 	{
+-		if(count == 1024)
++		if(count == 1024) /* PATCH 7: the first growth moves the list off the caller's stack buffer; the old code copied in the wrong direction and from the wrong pointer */
+ 		{
+ 			al = malloc((sizeof * *allocation_list) * (count << 2));
+-			memcpy(*allocation_list, a, (sizeof *a) * 1024);
++			if(al != NULL)
++				memcpy(al, *allocation_list, (sizeof *al) * 1024);
+ 		}else
+ 			al = realloc(*allocation_list, (sizeof * *allocation_list) * (count << 2));
+ 		if(al == NULL)
+@@ -42,8 +43,6 @@ boolean marshal_transform_allocate_defer(MarshalHandleHeader *handle, uint8 *inp
+ 			*allocation_id = 0;
+ 			return FALSE;
+ 		}
+-		if(count == 1024)
+-			memcpy(al, allocation_list, (sizeof *al) * 1024);
+ 		*allocation_list = al;
+ 	}
+ 	a = &(*allocation_list)[count];

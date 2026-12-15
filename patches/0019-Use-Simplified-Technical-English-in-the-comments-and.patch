@@ -1,0 +1,1024 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: MShields1986 <matthew.shields.1986@gmail.com>
+Date: Tue, 15 Dec 2026 17:52:27 +0000
+Subject: [PATCH 19/19] Use Simplified Technical English in the comments and
+ documents
+
+This commit changes only comments, documents and descriptions. It does not
+change the code.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01KYvZuTCttjaf1UC5SpvkzY
+---
+ .gitattributes                        |  2 +-
+ CMakeLists.txt                        | 10 +--
+ README.md                             | 90 +++++++++++++-----------
+ marshal_api_allocation.c              |  8 +--
+ marshal_generated_convert2.c          |  2 +-
+ marshal_handle.c                      | 22 +++---
+ marshal_inbuffer.c                    | 22 +++---
+ marshal_inbuffer.h                    | 98 ++++++++++++++++-----------
+ marshal_internal.h                    | 25 +++----
+ marshal_pack_struct.c                 |  2 +-
+ marshal_parser.c                      | 13 ++--
+ marshal_parser_create_memory_layout.c |  6 +-
+ marshal_transform_allocation.c        | 12 ++--
+ marshal_transform_execute.c           |  2 +-
+ marshal_transform_internal.h          |  7 +-
+ package.xml                           |  2 +-
+ scripts/import-upstream.sh            |  4 +-
+ tests/CMakeLists.txt                  |  2 +-
+ tests/allocation_lookup_test.c        | 10 +--
+ tests/fixed_array_test.c              |  7 +-
+ tests/float_bench.c                   |  7 +-
+ tests/inbuffer_test.c                 | 18 ++---
+ tests/inline_array_limit_test.c       |  4 +-
+ tests/loan_test.c                     | 24 ++++---
+ tests/many_alloc_test.c               |  6 +-
+ tests/probe_transform.c               |  2 +-
+ tests/ros_msgs.h                      |  8 +--
+ 27 files changed, 227 insertions(+), 188 deletions(-)
+
+diff --git a/.gitattributes b/.gitattributes
+index 01aa06d..1329a26 100644
+--- a/.gitattributes
++++ b/.gitattributes
+@@ -1,2 +1,2 @@
+-# Upstream sources keep their CRLF line endings; never convert anything.
++# The upstream files keep their CRLF line endings. Do not convert line endings.
+ * -text
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index ad60b8f..88efb7e 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -2,8 +2,8 @@ cmake_minimum_required(VERSION 3.16)
+ project(marshal VERSION 0.1.0 LANGUAGES C)
+ 
+ option(MARSHAL_BUILD_TESTS "Build the tests and benchmarks" ON)
+-option(MARSHAL_SANITIZE "Build everything with AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
+-option(MARSHAL_DEBUG_CHECKS "Define DEBUG, which enables Marshal's own runtime checks and error printing" OFF)
++option(MARSHAL_SANITIZE "Build with AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
++option(MARSHAL_DEBUG_CHECKS "Define DEBUG, which starts the runtime checks and the error messages of Marshal" OFF)
+ 
+ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+ 	set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
+@@ -13,8 +13,8 @@ if(MARSHAL_SANITIZE)
+ 	add_link_options(-fsanitize=address,undefined)
+ endif()
+ 
+-# Library sources: everything from unravel.zip except programs, tests, demos and superseded files,
+-# plus the in-buffer API (marshal_inbuffer.c) added in this fork.
++# Library sources: the files from unravel.zip, but not the programs, tests, demos and old files.
++# The list also includes the in-buffer API (marshal_inbuffer.c), which is an addition.
+ set(MARSHAL_SOURCES
+ 	f_math.c f_matrix_make.c f_noise.c f_path.c f_sort.c f_text.c f_types.c marshal_access.c 
+ 	marshal_allocations.c marshal_api_access.c marshal_api_allocation.c marshal_api_enum.c 
+@@ -40,7 +40,7 @@ add_library(marshal::marshal ALIAS marshal)
+ target_include_directories(marshal PUBLIC
+ 	$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}>
+ 	$<INSTALL_INTERFACE:include/marshal>)
+-# Upstream code is warning heavy and targets MSVC first; do not drown users' builds in it.
++# The upstream code is primarily for MSVC. It causes many compiler warnings, thus the warnings are off.
+ target_compile_options(marshal PRIVATE $<$<C_COMPILER_ID:GNU,Clang,AppleClang>:-w> $<$<C_COMPILER_ID:MSVC>:/w>)
+ if(MARSHAL_DEBUG_CHECKS)
+ 	target_compile_definitions(marshal PUBLIC DEBUG)
+diff --git a/README.md b/README.md
+index 1f24a48..343ad97 100644
+--- a/README.md
++++ b/README.md
+@@ -1,64 +1,78 @@
+ # marshal (patched fork)
+ 
+-[Marshal](https://unravel.org) is Eskil Steenberg's C serialization library ("always serialized" data:
+-a message is one contiguous, self-describing byte buffer that can be read in place). This repository
+-tracks the upstream source drops and carries the fixes and additions made while evaluating Marshal as
+-the message format for ROS 2 shared-memory transport (see the `marshal_ros` repository).
++[Marshal](https://unravel.org) is a C serialization library by Eskil Steenberg. A Marshal message is one
++contiguous buffer that contains its own schema. A program can read the message directly in the buffer.
++
++This repository contains the upstream source releases, and the corrections and additions for our tests of
++Marshal as a ROS 2 message format for shared memory. Refer to the `marshal_ros` repository for these tests.
+ 
+ ## Branches
+ 
+ | branch / tag | content |
+ |---|---|
+-| `upstream` | unmodified `unravel.zip` contents, one commit per release (CRLF line endings kept) |
+-| `upstream/<date>` tags | each imported release |
+-| `main` | `upstream` + one commit per patch below + build system and tests |
++| `upstream` | the contents of `unravel.zip` with no changes, one commit for each release (CRLF line endings stay) |
++| `upstream/<date>` tags | each release |
++| `main` | `upstream`, one commit for each patch below, the build system and the tests |
++
++To import a new release:
++
++1. Run `scripts/import-upstream.sh unravel.zip <date>`.
++2. Run `git rebase upstream main`.
++3. Build the library and run the tests.
+ 
+-Updating to a new release: `scripts/import-upstream.sh unravel.zip <date>`, then `git rebase upstream main`
+-and run the tests. Each patch is its own commit, so the bug fixes can also be sent upstream individually.
++Each patch has its own commit. Thus you can send each correction upstream independently.
+ 
+ ## Patches on `main`
+ 
+-| | kind | change |
++| | type | change |
+ |---|---|---|
+-| P1 | bug | parser left the member `completed` flag uninitialised; every schema failed with GCC/Clang |
+-| P2 | bug | out-of-bounds read of `marshal_type_shift` for custom types |
+-| P3 | bug | wrong C layout offsets after nested by-value structs |
+-| P4 | bug | `1 < 31` instead of `1 << 31` in `marshal_handle_free` |
+-| P5 | bug | struct allocations not zeroed: stale heap bytes were serialized into messages |
+-| P7 | bug | stack buffer overflow in transforms with more than 1024 deferred allocations |
+-| P11 | bug | by-value struct arrays (`Point p[3];`) converted only their first element |
+-| P12 | bug | in-line arrays over 256 bytes (`double c[36];`) were silently truncated, as the member size is stored in one byte; the parser now rejects them, and parser completion errors are no longer ignored |
+-| P13 | perf | allocation lookups scanned the whole allocation section from the start, making reads of messages with many allocations O(N²) (1000-element `TFMessage`: 67 ms copy-out); static handles now resume from the previous hit |
+-| P14 | perf | the Marshal access API re-looks-up the parent allocation on every field access, which P13's forward hint had moved past (still O(N²): 6.3 s to read a 1000-marker `MarkerArray` in place); static handles now keep a small cache of recent hits with least-used eviction of re-used parents, and NULL lookups return immediately (now 5 ms) |
+-| P6 | perf | no redundant `memset` of number arrays before converting into them |
+-| P8 | perf | native (memcpy) same-type conversions on little-endian targets |
+-| P9 | perf | hash index for the transform allocation list (O(n^2) -> O(n) in allocation count) |
+-| P10 | feature | optional 64-byte alignment of large allocation contents |
+-| | feature | in-buffer handles (`marshal_inbuffer.h`): build a message directly in a caller buffer such as a shared-memory chunk; enables zero-copy loaned publishing |
+-
+-Patches are marked with `PATCH n` comments at their sites.
++| P1 | bug | The parser did not initialize the `completed` flag of members. All schemas failed with GCC and Clang. |
++| P2 | bug | For custom types, the code read after the end of `marshal_type_shift`. |
++| P3 | bug | The C layout offsets after a nested struct were incorrect. |
++| P4 | bug | `marshal_handle_free` contained `1 < 31` as an alternative to `1 << 31`. |
++| P5 | bug | Struct allocations were not set to zero. Old heap bytes went into the messages. |
++| P7 | bug | Transforms with more than 1024 deferred allocations caused a stack buffer overflow. |
++| P11 | bug | For arrays of structs (`Point p[3];`), the transform converted only the first element. |
++| P12 | bug | In-line arrays larger than 256 bytes (`double c[36];`) lost data with no error, because one byte contains the member size. The parser now rejects these arrays. It also reports errors from the parser completion step. |
++| P6 | performance | Number arrays are not set to zero before a conversion writes them. |
++| P8 | performance | Little-endian targets use native conversions (memcpy) if the types are the same. |
++| P9 | performance | The transform allocation list has a hash index. The cost decreases from O(N²) to O(N) for N allocations. |
++| P13 | performance | Each allocation lookup scanned the allocation section from the start. Thus the cost to read a message with N allocations was O(N²). In static handles, the scan now starts at the last result. Before this patch, the copy of a 1000-element `TFMessage` took 67 ms. |
++| P14 | performance | The access API finds the parent allocation again for each field, thus the cost was O(N²) after P13. Static handles now have a small cache of recent results. Lookups of the NULL ID return immediately. The time to read a 1000-marker `MarkerArray` in place decreased from 6.3 s to 5 ms. |
++| P10 | feature | Large allocation contents can have a 64-byte alignment (optional). |
++| | feature | In-buffer handles (`marshal_inbuffer.h`) build a message directly in a buffer that the caller supplies. An example is a block of shared memory. Zero-copy loaned messages are then possible. |
++
++A `PATCH n` comment identifies each patch in the source code.
+ 
+ ## Build
+ 
++To build the library and run the tests:
++
+ ```sh
+ cmake -S . -B build && cmake --build build -j && (cd build && ctest)
++```
++
++To configure a build with the sanitizers:
++
++```sh
+ cmake -S . -B build-asan -DCMAKE_BUILD_TYPE=Debug -DMARSHAL_SANITIZE=ON -DMARSHAL_DEBUG_CHECKS=ON
+ ```
+ 
+-Installs `libmarshal.a`, headers under `include/marshal/` and a CMake package (`find_package(marshal)`,
+-target `marshal::marshal`). The repository is also a plain-CMake colcon package (`package.xml`), so it can
+-be dropped into a ROS 2 workspace.
++The install step supplies `libmarshal.a`, the headers in `include/marshal/`, and a CMake package. Use
++`find_package(marshal)` and the target `marshal::marshal`. The repository is also a colcon package
++(`package.xml`). Thus you can put it in a ROS 2 workspace.
+ 
+ ## Schema notes
+ 
+-* Marshal's text length counts the terminating NUL. For C strings whose length member excludes it (e.g.
+-  rosidl `String.size`) declare `char *[x_size + 1]x;`.
+-* Transforms do not write length members into the Marshal side (they read 0 there since P5); readers
+-  should use the allocation size.
++* The Marshal text length includes the NUL at the end. Some C strings have a length member that does not
++  include it, for example `String.size` in rosidl. For these strings, use the declaration
++  `char *[x_size + 1]x;`.
++* Transforms do not write the length members in the Marshal message. Since P5, the value of these members
++  is 0. Readers must use the allocation size.
+ 
+ ## License
+ 
+-Upstream Marshal is distributed under a permissive "permission to use, copy, modify, and/or distribute
+-... for any purpose" grant (0BSD-style), stated in `marshal.h`. The bundled Forge utility files
+-(`forge.h`, `f_*.c`) carry no license header of their own; they are assumed to be under the same terms
+-as the rest of the release. Changes in this repository are under the same terms.
++The upstream license is in `marshal.h`. It gives permission to "use, copy, modify, and/or distribute" the
++software for all purposes, with conditions equivalent to 0BSD. The Forge utility files (`forge.h`, `f_*.c`)
++do not contain a license header. We assume that the same license applies to them. The same license also
++applies to the changes in this repository.
+diff --git a/marshal_api_allocation.c b/marshal_api_allocation.c
+index df5ceea..12a0541 100644
+--- a/marshal_api_allocation.c
++++ b/marshal_api_allocation.c
+@@ -23,7 +23,7 @@ uint8 *marshal_allocation_allocate_raw(MarshalHandleHeader *h, size_t content_si
+ 	}
+ #endif
+ 
+-	/* PATCH 10: insert an unreferenced uint8 pad allocation so that the content starts aligned */
++	/* PATCH 10: add a uint8 pad allocation that has no references. The content then starts at an aligned address. */
+ 	if((h->flags & MARSHAL_HF_ALIGN_ALLOCATIONS) && content_size >= MARSHAL_ALLOCATION_ALIGN_MIN_SIZE && type != MARSHAL_TYPE_TEXT)
+ 		h->aligned_allocations++;
+ 	if((h->flags & MARSHAL_HF_ALIGN_ALLOCATIONS) && content_size >= MARSHAL_ALLOCATION_ALIGN_MIN_SIZE && type != MARSHAL_TYPE_TEXT && h->sections[MARSHAL_BT_ALLOCATION].inserts == NULL)
+@@ -34,8 +34,8 @@ uint8 *marshal_allocation_allocate_raw(MarshalHandleHeader *h, size_t content_si
+ 		pad = (MARSHAL_ALLOCATION_ALIGNMENT - (pos & (MARSHAL_ALLOCATION_ALIGNMENT - 1))) & (MARSHAL_ALLOCATION_ALIGNMENT - 1);
+ 		if(pad != 0 && pad < MARSHAL_PACK_ALLOCATION_PACK_SIZE_GET(0, 0))
+ 			pad += MARSHAL_ALLOCATION_ALIGNMENT;
+-		/* if the pad fits but the allocation then does not, the allocation overflows and the in-buffer build fails,
+-		   so a successfully finished message never has an unaligned large allocation */
++		/* It is possible that the pad fits but the allocation does not fit. The allocation then overflows
++		   and the in-buffer build fails. Thus a completed message always has aligned large allocations. */
+ 		if(pad != 0 && section->base_size + pad <= section->base_allocated)
+ 		{
+ 			pad_id = h->pointer_next++;
+@@ -56,7 +56,7 @@ uint8 *marshal_allocation_allocate_raw(MarshalHandleHeader *h, size_t content_si
+ 	}
+ 	h->flags |= MARSHAL_HF_UPDATED_DATA;
+ 	buffer = marshal_pack_allocation_pack(buffer, content_size, type, *allocation_id, dimensions, dimension_fold_count);
+-	if(MARSHAL_TYPE_IS_STRUCT(type)) /* PATCH 5: transforms do not write length members of Marshal structs; zero them instead of leaking stale heap bytes */
++	if(MARSHAL_TYPE_IS_STRUCT(type)) /* PATCH 5: transforms do not write the length members of Marshal structs. Set them to zero, or old heap bytes go into the message. */
+ 		memset(buffer, 0, content_size);
+ 	return buffer;
+ }
+diff --git a/marshal_generated_convert2.c b/marshal_generated_convert2.c
+index a6ec595..d7a8baf 100644
+--- a/marshal_generated_convert2.c
++++ b/marshal_generated_convert2.c
+@@ -2,7 +2,7 @@
+ #include <stdlib.h>
+ #include <stdio.h>
+ #define MARSHAL_INTERNAL
+-#define MARSHAL_GEN_CONVERT /* PATCH 8: this file defines the conversion variants; do not apply the name mapping here */
++#define MARSHAL_GEN_CONVERT /* PATCH 8: this file defines the conversion variants. Do not use the name mapping here. */
+ #include "marshal.h"
+ /* Code generated by marshal_code_gen_convert.c. Do not hand edit. */
+ 
+diff --git a/marshal_handle.c b/marshal_handle.c
+index fa9f7fd..f14282c 100644
+--- a/marshal_handle.c
++++ b/marshal_handle.c
+@@ -354,7 +354,7 @@ void marshal_handle_free(MarshalHandleHeader *h)
+ 	prev = &h->pool_memory.next;
+ 	for(pool = h->pool_memory.next; pool != NULL; pool = next) /* remove all the links that have the highest bet set becaus they are not to be freed */
+ 	{
+-		if(pool->allocated & (1u << 31)) /* PATCH 4: was (1 < 31) */
++		if(pool->allocated & (1u << 31)) /* PATCH 4: the initial code was (1 < 31) */
+ 			*prev = pool->next;
+ 		else
+ 			prev = &pool->next;
+@@ -916,16 +916,18 @@ uint8 *marshal_handle_parse_allocation_find(MarshalHandleHeader *h, uint32 conte
+ 	MarshalHandleSection *section;
+ 	uint32 id;
+ 	uint8 *data;
+-	if(content_id == MARSHAL_ALLOCATION_NULL) /* PATCH 13: reserved NULL reference (e.g. an empty string); was a full scan */
++	if(content_id == MARSHAL_ALLOCATION_NULL) /* PATCH 13: this is the reserved NULL reference (for example, an empty string). Do not scan for it. */
+ 		return NULL;
+ 	section = &h->sections[MARSHAL_BT_ALLOCATION];
+-	/* PATCH 13: every lookup used to scan the allocation section from the start, so reading a message
+-	   with N allocations (e.g. a sequence of 1000 structs, each with nested allocations) cost O(N^2).
+-	   In a static handle the records never move, so resume the scan where the previous lookup ended
+-	   and wrap around: lookups made in (roughly) creation order become O(1) amortised. The hint is
+-	   only ever set to a record boundary. Readers also keep returning to parent allocations (a sequence
+-	   while walking its elements), which the forward hint has moved past, so the last few hits are also
+-	   kept in a small cache that is checked first. */
++	/* PATCH 13: before this patch, each lookup scanned the allocation section from the start. To read
++	   a message with N allocations had a cost of O(N^2). An example is a sequence of 1000 structs
++	   that contain allocations.
++	   The records in a static handle do not move. Thus the scan starts where the last lookup stopped,
++	   and continues from the start of the section if necessary. If the lookups are approximately in
++	   the sequence of creation, the amortised cost is O(1). The hint is always at the start of a record.
++	   PATCH 14: a reader also goes back to parent allocations. For example, it reads the sequence
++	   allocation again for each element. The hint is then after the parent allocation. Thus a small
++	   cache keeps the last results, and the lookup examines this cache first. */
+ 	if((h->flags & MARSHAL_HF_STATIC_DATA) && section->inserts == NULL && section->size != 0)
+ 	{
+ 		size_t start, pos;
+@@ -941,7 +943,7 @@ uint8 *marshal_handle_parse_allocation_find(MarshalHandleHeader *h, uint32 conte
+ 						{
+ 							if(h->allocation_find_cache_hits[c] < 0x7FFFFFFF)
+ 								h->allocation_find_cache_hits[c]++;
+-						}else /* looked up again: promote over the least used sticky entry, so the parents a reader keeps returning to (a sequence while walking its elements) survive bursts of child lookups */
++						}else /* This is not the first lookup of this ID. Move the ID to the sticky slot that has the fewest hits. Parent allocations then stay in the cache while the reader finds many child allocations. */
+ 						{
+ 							uint s, least = 0;
+ 							for(s = 1; s < MARSHAL_ALLOCATION_FIND_CACHE_STICKY; s++)
+diff --git a/marshal_inbuffer.c b/marshal_inbuffer.c
+index 2805c85..24747b1 100644
+--- a/marshal_inbuffer.c
++++ b/marshal_inbuffer.c
+@@ -1,4 +1,4 @@
+-/* In-buffer building for Marshal (addition, not part of upstream Marshal). See marshal_inbuffer.h. */
++/* In-buffer message build for Marshal. This file is not part of the initial Marshal release. Refer to marshal_inbuffer.h. */
+ #include <string.h>
+ #include "forge.h"
+ #define MARSHAL_INTERNAL
+@@ -14,7 +14,7 @@ size_t marshal_handle_header_size(MarshalHandleHeader *schema)
+ 	return size;
+ }
+ 
+-/* copy one section (base + inserts, in order) of the schema to dst; returns bytes written */
++/* Copy one section of the schema (the base, then the inserts in sequence) to dst. Return the number of bytes written. */
+ static size_t marshal_inbuffer_copy_section(MarshalHandleSection *section, uint8 *dst)
+ {
+ 	MarshalMemoryInsertHead *insert;
+@@ -70,7 +70,7 @@ MarshalHandleHeader *marshal_handle_create_in_buffer(MarshalHandleHeader *stack_
+ 		s->base_size = s->base_allocated = s->size = size;
+ 		offset += size;
+ 	}
+-	/* the allocation section lives in the rest of the buffer */
++	/* the allocation section uses the remaining part of the buffer */
+ 	h->sections[MARSHAL_BT_ALLOCATION].inserts = NULL;
+ 	h->sections[MARSHAL_BT_ALLOCATION].base_pointer = &buffer[offset];
+ 	h->sections[MARSHAL_BT_ALLOCATION].base_allocated = buffer_size - offset;
+@@ -81,10 +81,10 @@ MarshalHandleHeader *marshal_handle_create_in_buffer(MarshalHandleHeader *stack_
+ 		h->type_next[i] = schema->type_next[i];
+ 	h->pointer_next = 1;
+ 	h->aligned_allocations = 0;
+-	/* schema is fixed; data may be written. Header is on the caller's stack. Overflow goes to the
+-	   (initially empty) pool, which marshal_handle_free releases. */
++	/* The schema is constant, but the data is writable. The header is on the stack of the caller.
++	   Data that overflows goes to the pool, which is empty at the start. marshal_handle_free releases the pool. */
+ 	h->flags = MARSHAL_HF_STATIC_HEADER | MARSHAL_HF_STACK_HEADER | MARSHAL_HF_ALIGN_ALLOCATIONS;
+-	/* the header sections are a byte copy of the schema's, so reuse its signature instead of rehashing per message */
++	/* The header sections are a byte copy of the schema sections. Use the schema signature again. Do not calculate a hash for each message. */
+ 	if(schema->flags & MARSHAL_HF_INVALID_HEADER_SIGNATURE)
+ 		marshal_handle_compute_header_signature(schema);
+ 	memcpy(&h->header_signature, &schema->header_signature, sizeof h->header_signature);
+@@ -115,27 +115,27 @@ size_t marshal_handle_in_buffer_finish(MarshalHandleHeader *h)
+ 	size_t slack, pad_content;
+ 	uint8 *pad;
+ 	if(a->inserts != NULL)
+-		return 0; /* overflowed into process-local memory */
++		return 0; /* the message overflowed into memory of this process */
+ 	slack = a->base_allocated - a->base_size;
+ 	if(slack != 0)
+ 	{
+ 		if(slack < MARSHAL_INBUFFER_MIN_PAD)
+ 			return 0;
+-		/* fill the rest of the buffer with an unreferenced byte allocation so it is one valid message */
++		/* Fill the remaining part of the buffer with a byte allocation that has no references. The full buffer is then one valid message. */
+ 		pad_content = slack - MARSHAL_PACK_ALLOCATION_PACK_SIZE_GET(0, 0);
+-		h->flags &= ~MARSHAL_HF_ALIGN_ALLOCATIONS; /* the filler itself must not be aligned */
++		h->flags &= ~MARSHAL_HF_ALIGN_ALLOCATIONS; /* do not align the filler */
+ 		pad = marshal_allocation_allocate_raw(h, pad_content, MARSHAL_TYPE_UINT8, &pad_id, NULL, 0);
+ 		h->flags |= MARSHAL_HF_ALIGN_ALLOCATIONS;
+ 		if(pad == NULL || a->inserts != NULL)
+ 			return 0;
+-		memset(pad, 0, pad_content); /* do not publish whatever the buffer held before */
++		memset(pad, 0, pad_content); /* do not send the data that was in the buffer before */
+ 	}
+ 	return marshal_handle_in_buffer_used(h, NULL);
+ }
+ 
+ size_t marshal_handle_in_buffer_retry_size(MarshalHandleHeader *h)
+ {
+-	/* everything serialized so far, plus worst case alignment padding for every allocation, plus room for the filler */
++	/* The sum of three sizes: the serialized data, the maximum alignment pad for each allocation, and the space for the filler. */
+ 	return marshal_handle_write_buffer_size(h) + (size_t)h->aligned_allocations * MARSHAL_INBUFFER_MAX_ALIGN_PAD + MARSHAL_INBUFFER_MIN_PAD;
+ }
+ 
+diff --git a/marshal_inbuffer.h b/marshal_inbuffer.h
+index 9aa72a0..97ae3e2 100644
+--- a/marshal_inbuffer.h
++++ b/marshal_inbuffer.h
+@@ -1,37 +1,47 @@
+-/* In-buffer building for Marshal (addition, not part of upstream Marshal).
++/* In-buffer message build for Marshal. This file is not part of the initial Marshal release.
+ 
+-   Builds a Marshal message directly inside a caller-provided buffer (e.g. a shared-memory chunk),
+-   so the payload is copied exactly once and no intermediate handle is allocated per message.
++   These functions build a Marshal message directly in a buffer that the caller supplies. An example
++   is a block of shared memory. The payload is copied only one time. No temporary handle is allocated
++   for each message.
+ 
+-   typical publisher loop:
+-       schema = marshal_parser_from_c_code(schema_text, 0, FALSE);            // once
++   Typical publisher loop:
++       schema = marshal_parser_from_c_code(schema_text, 0, FALSE);            // one time only
+        ...
+-       h = marshal_handle_create_in_buffer(&stack, schema, buf, buf_size);    // per message
+-       marshal_transform(cache, layout, h, &c_struct, NULL);                  // writes straight into buf
+-       next_size = marshal_handle_in_buffer_next_size(h);                     // size the next message's buffer
+-       used = marshal_handle_in_buffer_finish(h);                             // buf now holds a complete message
+-       if(used == 0) { ... did not fit: size = marshal_handle_in_buffer_retry_size(h), free h,
+-                       get a buffer of that size and build again (or marshal_handle_write_buffer, unaligned) ... }
+-       marshal_handle_free(h);                                                // frees overflow only, never buf
++       h = marshal_handle_create_in_buffer(&stack, schema, buf, buf_size);    // for each message
++       marshal_transform(cache, layout, h, &c_struct, NULL);                  // writes directly into buf
++       next_size = marshal_handle_in_buffer_next_size(h);                     // buffer size for the next message
++       used = marshal_handle_in_buffer_finish(h);                             // buf now contains a full message
++       if(used == 0) {
++           // The message did not fit.
++           // 1. Get the new size from marshal_handle_in_buffer_retry_size(h).
++           // 2. Free h.
++           // 3. Get a buffer of the new size and build the message again.
++           // As an alternative, use marshal_handle_write_buffer. The result is then not aligned.
++       }
++       marshal_handle_free(h);                                                // frees the overflow, not buf
+ 
+-   Alignment: number and struct allocations with at least MARSHAL_ALLOCATION_ALIGN_MIN_SIZE content bytes
+-   (default 256) get their content placed at a MARSHAL_ALLOCATION_ALIGNMENT (default 64) aligned address,
+-   using unreferenced uint8 pad allocations (12..75 bytes each). Alignment is by absolute address, so it
+-   also holds for any reader that maps the same shared memory (mappings are page aligned, so the address
+-   modulo MARSHAL_ALLOCATION_ALIGNMENT is the same in every process) even if the chunk itself is not aligned.
+-   A reader that copies the bytes elsewhere only keeps it if the copy has the same address modulo the
+-   alignment. Alignment is only guaranteed for messages that fit (finish returns non-zero). Text is never aligned.
++   Alignment:
++   - The alignment applies to number allocations and struct allocations. The minimum content size is
++     MARSHAL_ALLOCATION_ALIGN_MIN_SIZE bytes (default 256).
++   - The content starts at a multiple of MARSHAL_ALLOCATION_ALIGNMENT (default 64).
++   - To get this alignment, the code adds uint8 pad allocations of 12 to 75 bytes. These have no references.
++   - The code aligns the absolute address. The start of the block can have a different alignment.
++   - All processes map shared memory at page boundaries. Thus the alignment is the same for each reader.
++   - If a reader copies the bytes, the alignment can change. It stays only if the address of the copy,
++     modulo the alignment, is the same.
++   - The alignment is correct only if the message fits (finish does not return 0).
++   - Text is not aligned.
+ */
+ #ifndef MARSHAL_INBUFFER_H
+ #define MARSHAL_INBUFFER_H
+-#ifdef __cplusplus /* marshal.h has no extern "C" of its own */
++#ifdef __cplusplus /* marshal.h does not contain extern "C" */
+ extern "C" {
+ #endif
+-#ifndef MARSHAL_TYPE_ROOT_STRUCT /* marshal.h has no include guard */
++#ifndef MARSHAL_TYPE_ROOT_STRUCT /* marshal.h does not have an include guard */
+ #include "marshal.h"
+ #endif
+ 
+-/* Same defaults as marshal_internal.h (PATCH 10); override both together with -D. */
++/* These defaults are the same as in marshal_internal.h (PATCH 10). If you change them with -D, change them for all files. */
+ #ifndef MARSHAL_ALLOCATION_ALIGNMENT
+ #define MARSHAL_ALLOCATION_ALIGNMENT 64
+ #endif
+@@ -39,40 +49,46 @@ extern "C" {
+ #define MARSHAL_ALLOCATION_ALIGN_MIN_SIZE 256
+ #endif
+ 
+-/* Size in bytes of the schema part (struct/union/enum sections) of a handle. */
++/* Return the size, in bytes, of the schema part of a handle (the struct, union and enum sections). */
+ extern size_t marshal_handle_header_size(MarshalHandleHeader *schema);
+ 
+-/* Minimum buffer size that can hold the schema plus an initialized root allocation. */
++/* Return the minimum buffer size for the schema and an initialized root allocation. */
+ extern size_t marshal_handle_in_buffer_min_size(MarshalHandleHeader *schema);
+ 
+-/* Set up stack_handle so that its schema sections are copied to the start of buffer and all
+-   allocations are appended directly after them inside buffer. A root allocation is created
+-   (with default values). Returns NULL if buffer is too small for schema + root. */
++/* Prepare stack_handle to build a message in buffer. The function copies the schema sections to the
++   start of buffer. All allocations go immediately after these sections. The function also makes a
++   root allocation that contains default values. It returns NULL if buffer is too small for the schema
++   and the root allocation. */
+ extern MarshalHandleHeader *marshal_handle_create_in_buffer(MarshalHandleHeader *stack_handle, MarshalHandleHeader *schema, uint8 *buffer, size_t buffer_size);
+ 
+-/* Finish a handle created with marshal_handle_create_in_buffer.
+-   If the whole message is contiguous in the buffer, any remaining space of at least
+-   MARSHAL_INBUFFER_MIN_PAD bytes is filled with an unreferenced uint8 allocation so the entire
+-   buffer is one valid Marshal message, and buffer_size is returned. If the remaining space is
+-   between 1 and MARSHAL_INBUFFER_MIN_PAD - 1 bytes, or the message overflowed the buffer, 0 is
+-   returned and the caller must serialize with marshal_handle_write_buffer into another buffer. */
++/* Complete a handle from marshal_handle_create_in_buffer.
++   If the full message is contiguous in the buffer, the function examines the remaining space:
++   - No space remains: the function returns buffer_size.
++   - MARSHAL_INBUFFER_MIN_PAD bytes or more remain: the function fills the space with a uint8
++     allocation that has no references. The full buffer is then one valid Marshal message. The function
++     returns buffer_size.
++   - Fewer bytes remain: the function returns 0.
++   The function also returns 0 if the message overflowed the buffer. If the function returns 0, build
++   the message again in a larger buffer, or write it to a different buffer with marshal_handle_write_buffer. */
+ #define MARSHAL_INBUFFER_MIN_PAD 12
+ extern size_t marshal_handle_in_buffer_finish(MarshalHandleHeader *h);
+ 
+-/* Bytes used inside the buffer so far (schema + contiguous allocations), and whether the
+-   message has overflowed into process-local memory. */
++/* Return the number of bytes used in the buffer (the schema and the contiguous allocations). Set
++   *overflowed to TRUE if part of the message is in memory of this process. */
+ extern size_t marshal_handle_in_buffer_used(MarshalHandleHeader *h, boolean *overflowed);
+ 
+-/* Largest alignment pad that can be inserted before one aligned allocation. */
++/* The maximum alignment pad before one aligned allocation. */
+ #define MARSHAL_INBUFFER_MAX_ALIGN_PAD (MARSHAL_ALLOCATION_ALIGNMENT + MARSHAL_INBUFFER_MIN_PAD - 1)
+ 
+-/* Call before marshal_handle_in_buffer_finish. A buffer size that fits the same message again at any buffer
+-   address: what is used so far plus the worst-case alignment padding plus room for the filler. Use it to size
+-   the next message's buffer (padding varies with the buffer address modulo MARSHAL_ALLOCATION_ALIGNMENT). */
++/* Return a buffer size that is sufficient for the same message at all buffer addresses. The size is the
++   sum of the bytes used, the maximum alignment pads and the space for the filler. Use it as the buffer
++   size for the next message. Call this function before marshal_handle_in_buffer_finish. The pad size
++   changes with the buffer address modulo MARSHAL_ALLOCATION_ALIGNMENT. */
+ extern size_t marshal_handle_in_buffer_next_size(MarshalHandleHeader *h);
+ 
+-/* After finish returned 0: a buffer size that is guaranteed to fit the same message when it is built
+-   again with marshal_handle_create_in_buffer + marshal_transform (includes worst-case alignment padding). */
++/* Use this function after finish returns 0. It returns a buffer size that is always sufficient for the
++   same message. Build the message again with marshal_handle_create_in_buffer and marshal_transform.
++   The size includes the maximum alignment pads. */
+ extern size_t marshal_handle_in_buffer_retry_size(MarshalHandleHeader *h);
+ #ifdef __cplusplus
+ }
+diff --git a/marshal_internal.h b/marshal_internal.h
+index 4657acb..152dd7e 100644
+--- a/marshal_internal.h
++++ b/marshal_internal.h
+@@ -16,9 +16,10 @@ extern void marshal_generated_conversion_read_write_integer(uint8 *read, uint8 *
+ 
+ #ifndef MARSHAL_GEN_CONVERT
+ 
+-/* PATCH 8: on little-endian targets the portable byte-by-byte read/write conversions are equivalent to the
+-   native ones, so use the native (memcpy-based for same types) conversions. Detected per compiler instead of
+-   requiring MARSHAL_LITTLE_ENDIAN, whose other code paths (marshal_pack_struct.c) do not compile. */
++/* PATCH 8: on little-endian targets, the portable byte-by-byte conversions and the native conversions
++   give the same result. Thus use the native conversions. They use memcpy if the types are the same.
++   The compiler macros show the endianness. Do not use MARSHAL_LITTLE_ENDIAN for this, because its other
++   code paths (marshal_pack_struct.c) do not compile. */
+ #if defined(MARSHAL_LITTLE_ENDIAN) || (defined(__BYTE_ORDER__) && defined(__ORDER_LITTLE_ENDIAN__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__)
+ 
+ #define marshal_generated_conversion_read					marshal_generated_conversion
+@@ -120,16 +121,16 @@ typedef enum{
+ 	MARSHAL_HF_BASE_WRITE_PROTECTED_HEADER = (1 << 4), /* the base data in the header is write protected and any change has to be an insert */
+ 	MARSHAL_HF_BASE_WRITE_PROTECTED_DATA = (1 << 5), /* the base data in the data is write protected and any change has to be an insert */
+ 	MARSHAL_HF_STACK_HEADER = (1 << 6), /* Is the header allocated on the stack and should NOT be freed? */
+-	MARSHAL_HF_ALIGN_ALLOCATIONS = (1 << 8), /* PATCH 10: pad so large allocation contents start at a MARSHAL_ALLOCATION_ALIGNMENT address (contiguous base only) */
++	MARSHAL_HF_ALIGN_ALLOCATIONS = (1 << 8), /* PATCH 10: add pads, so that large allocation contents start at a multiple of MARSHAL_ALLOCATION_ALIGNMENT (contiguous base only) */
+ 	MARSHAL_HF_INVALID_HEADER_SIGNATURE = (1 << 7) /* Is the signature INVALID (this flag is inverted so that it cen be set in the sam instruction as updating flags)*/
+ }MarshalHandleFlags;
+ 
+ /* PATCH 10 */
+ #ifndef MARSHAL_ALLOCATION_ALIGNMENT
+-#define MARSHAL_ALLOCATION_ALIGNMENT 64 /* power of two */
++#define MARSHAL_ALLOCATION_ALIGNMENT 64 /* must be a power of two */
+ #endif
+ #ifndef MARSHAL_ALLOCATION_ALIGN_MIN_SIZE
+-#define MARSHAL_ALLOCATION_ALIGN_MIN_SIZE 256 /* only allocations with at least this many content bytes are aligned */
++#define MARSHAL_ALLOCATION_ALIGN_MIN_SIZE 256 /* minimum content size, in bytes, of an aligned allocation */
+ #endif
+ 
+ typedef struct{
+@@ -146,13 +147,13 @@ typedef struct{
+ 	void *virtualization_user;
+ 	void *(*virtualization_func)(MarshalAllocationID allocation_id, size_t *content_size, MarshalTypeID *type, uint32 dimensions[MARSHAL_LIMIT_ALLOCATION_DIMENSIONS_FOLD_MAX], uint *dimension_fold_count, uint command, void *user);
+ #endif
+-	uint32 aligned_allocations; /* PATCH 10: number of allocations placed with MARSHAL_HF_ALIGN_ALLOCATIONS eligibility (only maintained when that flag is set) */
+-	size_t allocation_find_hint; /* PATCH 13: offset in the allocation section where the next lookup starts (static handles only) */
+-#define MARSHAL_ALLOCATION_FIND_CACHE_STICKY 4 /* slots [0, STICKY) hold allocations that were looked up again (parents) */
+-#define MARSHAL_ALLOCATION_FIND_CACHE 12 /* slots [STICKY, CACHE) hold the most recent scan results */
+-	uint32 allocation_find_cache_id[MARSHAL_ALLOCATION_FIND_CACHE]; /* PATCH 13: recently found allocations (static handles only), 0 = empty */
++	uint32 aligned_allocations; /* PATCH 10: the number of allocations that MARSHAL_HF_ALIGN_ALLOCATIONS applies to (updated only if that flag is set) */
++	size_t allocation_find_hint; /* PATCH 13: the offset in the allocation section where the next lookup starts (static handles only) */
++#define MARSHAL_ALLOCATION_FIND_CACHE_STICKY 4 /* slots [0, STICKY) contain allocations that had more than one lookup (parents) */
++#define MARSHAL_ALLOCATION_FIND_CACHE 12 /* slots [STICKY, CACHE) contain the most recent scan results */
++	uint32 allocation_find_cache_id[MARSHAL_ALLOCATION_FIND_CACHE]; /* PATCH 14: IDs of the allocations found recently (static handles only), 0 = empty */
+ 	uint32 allocation_find_cache_offset[MARSHAL_ALLOCATION_FIND_CACHE];
+-	uint32 allocation_find_cache_hits[MARSHAL_ALLOCATION_FIND_CACHE_STICKY]; /* sticky slots: the one with the fewest hits is replaced */
++	uint32 allocation_find_cache_hits[MARSHAL_ALLOCATION_FIND_CACHE_STICKY]; /* for sticky slots: a new entry replaces the slot that has the fewest hits */
+ 	uint32 allocation_find_cache_next;
+ 	MarshalPoolHeader pool_memory; /* must always be last */
+ }MarshalHandleHeader;
+diff --git a/marshal_pack_struct.c b/marshal_pack_struct.c
+index f875e09..71f9fe3 100644
+--- a/marshal_pack_struct.c
++++ b/marshal_pack_struct.c
+@@ -286,7 +286,7 @@ size_t marshal_member_pack(uint8 *data, MarshalTypeID type, uint32 vector, char
+ 		}
+ 	}
+ 
+-	type_size = type < 64 ? marshal_type_shift[type] : 0; /* PATCH 2: OOB read for custom types */
++	type_size = type < 64 ? marshal_type_shift[type] : 0; /* PATCH 2: for custom types, the initial code read after the end of the array */
+ 	if(default_value)
+ 	{
+ 		array_size = vector;
+diff --git a/marshal_parser.c b/marshal_parser.c
+index 729e0e4..be234fc 100644
+--- a/marshal_parser.c
++++ b/marshal_parser.c
+@@ -390,9 +390,10 @@ boolean marshal_parser_vector_expression(MarshalParserMember *members, uint memb
+ 			{	
+ 				members[i].vector.expression = NULL;
+ 				members[i].vector.value = (uint64)integer_value[0];
+-				/* PATCH 12: a struct member stores its in-line byte size minus one in a single byte
+-				   (MARSHAL_MPLO_VECTOR), so in-line number/text arrays larger than 256 bytes (e.g.
+-				   "double covariance[36];") were silently truncated to (size & 255). Reject them. */
++				/* PATCH 12: a struct member keeps its in-line size, minus one, in one byte (MARSHAL_MPLO_VECTOR).
++				   Thus the maximum size of an in-line number array or text array is 256 bytes. Before this
++				   patch, the size of a larger array (for example, "double covariance[36];") became
++				   (size & 255), with no error. The parser now rejects these arrays. */
+ 				if(members[i].type < MARSHAL_TYPE_CUSTOM_ID_START && members[i].indirection_expressions == NULL && !MARSHAL_TYPE_IS_POINTER(members[i].type) &&
+ 					(members[i].vector.value << marshal_type_shift[members[i].type]) > 256)
+ 				{
+@@ -495,7 +496,7 @@ MarshalSizeAlignment marshal_parser_structure_sizeof(MarshalParserMember *member
+ 	sum.size_of = MARSHAL_ALIGN_TO_MINUS_ONE(sum.size_of, sum.alignment);
+ 
+ 
+-	for(i = 0; i < buffers->type_count; i++) /* PATCH 3: record the computed C size/alignment so nested-by-value structs are laid out correctly (was a dead lookup) */
++	for(i = 0; i < buffers->type_count; i++) /* PATCH 3: keep the calculated C size and alignment. The layout of nested structs is then correct. The initial code did not use the result of this lookup. */
+ 	{
+ 		if(buffers->types[i].shared.member.type_id == member->type)
+ 		{
+@@ -855,7 +856,7 @@ boolean marshal_parser(char *text, MarshalParseBuffers *buffers)
+ 					++member_count;
+ 				else if(m == member_buffer)
+ 				{
+-					if(!marshal_parser_complete(m, member_count, buffers)) /* PATCH 12: failures were ignored */
++					if(!marshal_parser_complete(m, member_count, buffers)) /* PATCH 12: the initial code ignored this failure */
+ 						return FALSE;
+ 					member_count = 0;
+ 				}
+@@ -872,7 +873,7 @@ boolean marshal_parser(char *text, MarshalParseBuffers *buffers)
+ 			m->included = MARSHAL_PMI_INCLUDE;
+ 			m->member_count = 1;
+ 			m->indirection_expressions = NULL;
+-			m->completed = TRUE; /* PATCH 1: was uninitialised */
++			m->completed = TRUE; /* PATCH 1: the initial code did not set this value */
+ 
+ 		} else
+ 		{
+diff --git a/marshal_parser_create_memory_layout.c b/marshal_parser_create_memory_layout.c
+index f54332f..2e3dbcb 100644
+--- a/marshal_parser_create_memory_layout.c
++++ b/marshal_parser_create_memory_layout.c
+@@ -308,9 +308,9 @@ uint8 *marshal_parser_layout_member_unpack(uint8 *layout_instructions, MarshalPa
+ 	if((header >> MARSHAL_LAYOUT_MEMBER_HEADER_BIT_VECTOR) & 0x1)
+ 	{
+ 		layout_instructions += marshal_parser_layout_create_compute_unpack(layout_instructions, &output->vector);
+-		/* PATCH 11: a constant vector (e.g. a by-value struct array "Point p[3];") is packed as a multiply
+-		   factor in values[0], but the transform compiler reads member vector lengths from values[1], so
+-		   only the first element of by-value struct arrays was converted. */
++		/* PATCH 11: the parser keeps a constant vector as a multiplication factor in values[0]. An example is
++		   the struct array "Point p[3];". But the transform compiler reads the vector length of a member from
++		   values[1]. Thus the initial code converted only the first element of these struct arrays. */
+ 		if(output->vector.type == MARSHAL_PCT_FIXED_INTEGER)
+ 			output->vector.values.integer[1] = output->vector.mult ? output->vector.values.integer[0] : 1;
+ 	}
+diff --git a/marshal_transform_allocation.c b/marshal_transform_allocation.c
+index 51fcebb..8292b92 100644
+--- a/marshal_transform_allocation.c
++++ b/marshal_transform_allocation.c
+@@ -25,7 +25,7 @@ static boolean marshal_transform_allocation_index_rebuild(MarshalTransformAlloca
+ 	{
+ 		for(j = marshal_transform_allocation_hash(list[i].pointer_from, list[i].identifyer) & (size - 1); hash[j] != 0; j = (j + 1) & (size - 1))
+ 			if(list[hash[j] - 1].pointer_from == list[i].pointer_from && list[hash[j] - 1].identifyer == list[i].identifyer)
+-				break; /* keep the first (oldest) entry, as the linear scan did */
++				break; /* keep the first (oldest) entry, the same as the linear scan */
+ 		if(hash[j] == 0)
+ 			hash[j] = i + 1;
+ 	}
+@@ -81,7 +81,7 @@ boolean marshal_transform_allocate_defer(MarshalHandleHeader *handle, uint8 *inp
+ 		limit <<= 2;
+ 	if(count == limit)
+ 	{
+-		if(count == 1024) /* PATCH 7: the first growth moves the list off the caller's stack buffer; the old code copied in the wrong direction and from the wrong pointer */
++		if(count == 1024) /* PATCH 7: at the first growth, the list moves from the stack buffer of the caller. The initial code copied in the wrong direction and from the wrong pointer. */
+ 		{
+ 			al = malloc((sizeof * *allocation_list) * (count << 2));
+ 			if(al != NULL)
+@@ -109,15 +109,15 @@ boolean marshal_transform_allocate_defer(MarshalHandleHeader *handle, uint8 *inp
+ 	}else
+ 	{
+ 		a->pointer_to = *output_pointer = marshal_allocation_allocate_raw(handle, elements * size_of, type, allocation_id, NULL, 0);
+-		/* PATCH 6: struct allocations are already zeroed by marshal_allocation_allocate_raw (patch 5) and number
+-		   allocations are fully written by the following conversion, which zeroes any unwritten tail
+-		   (MARSHAL_ZERO_TAIL). Skipping the memset avoids a full extra pass over large arrays. */
++		/* PATCH 6: a memset is not necessary here, and it is slow for large arrays.
++		   marshal_allocation_allocate_raw sets struct allocations to zero (PATCH 5). The subsequent conversion
++		   writes the number allocations. It also sets the remaining bytes to zero (MARSHAL_ZERO_TAIL). */
+ 		if(a->pointer_to != NULL && !MARSHAL_TYPE_IS_STRUCT(type) && !(type < MARSHAL_TYPE_END_OF_NUMBERS))
+ 			memset(a->pointer_to, 0, elements * size_of);
+ 		a->allocation_id = *allocation_id;
+ 	}
+ 	(*allocation_list_length) = count + 1;
+-	if(index->hash_size != 0) /* PATCH 9: slot is the empty slot found by the lookup above */
++	if(index->hash_size != 0) /* PATCH 9: slot is the empty slot that the lookup above found */
+ 	{
+ 		if((count + 1) * 2 > index->hash_size)
+ 			marshal_transform_allocation_index_rebuild(index, *allocation_list, count + 1);
+diff --git a/marshal_transform_execute.c b/marshal_transform_execute.c
+index 3f10628..673bd07 100644
+--- a/marshal_transform_execute.c
++++ b/marshal_transform_execute.c
+@@ -3,7 +3,7 @@
+ #include "forge.h"
+ #include "marshal.h"
+ #include "marshal_transform_internal.h"
+-/* PATCH 6: zero the part of a deferred number allocation that a conversion did not write */
++/* PATCH 6: set to zero the part of a deferred number allocation that the conversion did not write */
+ #define MARSHAL_ZERO_TAIL(code) do { if(write_indirected != write && alloc_size > size) memset(&write_indirected[size << marshal_type_shift[((code) >> 4) & 0xF]], 0, (alloc_size - size) << marshal_type_shift[((code) >> 4) & 0xF]); } while(0)
+ 
+ 
+diff --git a/marshal_transform_internal.h b/marshal_transform_internal.h
+index 71ca8f1..1315fdd 100644
+--- a/marshal_transform_internal.h
++++ b/marshal_transform_internal.h
+@@ -44,11 +44,12 @@ typedef struct{
+ 	size_t array;
+ }MarshalTransformAllocation;
+ 
+-/* PATCH 9: the allocation count passed around as "uint *allocation_list_length" is the first member of this
+-   struct, so marshal_transform_allocate_defer can reach a hash index over the list without changing signatures. */
++/* PATCH 9: the functions pass the allocation count as "uint *allocation_list_length". This count is the first
++   member of the struct below. Thus marshal_transform_allocate_defer can find the hash index of the list, and
++   the function signatures do not change. */
+ typedef struct{
+ 	uint count;
+-	uint hash_size; /* power of two, 0 = no index yet */
++	uint hash_size; /* a power of two, 0 = there is no index */
+ 	uint *hash; /* entry index + 1, 0 = empty */
+ }MarshalTransformAllocationIndex;
+ #define MARSHAL_TRANSFORM_HASH_MIN_COUNT 32
+diff --git a/package.xml b/package.xml
+index 7b4756b..34ce326 100644
+--- a/package.xml
++++ b/package.xml
+@@ -3,7 +3,7 @@
+ <package format="3">
+   <name>marshal</name>
+   <version>0.1.0</version>
+-  <description>Eskil Steenberg's Marshal serialization library (from unravel.org) with bug fixes, publish-path optimisations and in-buffer (shared memory) message building.</description>
++  <description>The Marshal serialization library by Eskil Steenberg (from unravel.org), with bug corrections, faster publish functions and in-buffer message build for shared memory.</description>
+   <maintainer email="matthew.shields.1986@gmail.com">MShields1986</maintainer>
+   <license>0BSD</license>
+   <url type="website">https://unravel.org</url>
+diff --git a/scripts/import-upstream.sh b/scripts/import-upstream.sh
+index b134c1f..fc1bc68 100755
+--- a/scripts/import-upstream.sh
++++ b/scripts/import-upstream.sh
+@@ -1,6 +1,6 @@
+ #!/bin/sh
+-# Import a new unravel.zip release onto the `upstream` branch, then rebase `main` onto it.
+-# usage: scripts/import-upstream.sh <path/to/unravel.zip> <tag-date, e.g. 2027-01-15>
++# Import a new unravel.zip release into the `upstream` branch. Then rebase `main` manually.
++# usage: scripts/import-upstream.sh <path/to/unravel.zip> <date for the tag, for example 2027-01-15>
+ set -eu
+ ZIP=$(realpath "$1"); TAG="upstream/$2"
+ [ -z "$(git status --porcelain)" ] || { echo "working tree not clean" >&2; exit 1; }
+diff --git a/tests/CMakeLists.txt b/tests/CMakeLists.txt
+index a9004c3..dbf3dbf 100644
+--- a/tests/CMakeLists.txt
++++ b/tests/CMakeLists.txt
+@@ -19,5 +19,5 @@ foreach(case RANGE 1 9)
+ 	add_test(NAME transform_probe_${case} COMMAND probe_transform ${case})
+ 	set_tests_properties(transform_probe_${case} PROPERTIES PASS_REGULAR_EXPRESSION "transform OK" FAIL_REGULAR_EXPRESSION "FAIL")
+ endforeach()
+-# The tests do not free every C-side string they get back from Marshal -> C transforms.
++# The tests do not free all the C strings that they get from Marshal -> C transforms.
+ set_property(TEST many_allocations_1023 many_allocations_1025 many_allocations_20000 loaned_publish fixed_and_struct_arrays APPEND PROPERTY ENVIRONMENT "ASAN_OPTIONS=detect_leaks=0")
+diff --git a/tests/allocation_lookup_test.c b/tests/allocation_lookup_test.c
+index a6158b7..9be379d 100644
+--- a/tests/allocation_lookup_test.c
++++ b/tests/allocation_lookup_test.c
+@@ -1,7 +1,7 @@
+-/* PATCH 13 regression: allocation lookups on static handles resume from the previous hit. Every
+-   allocation must still be found, in any lookup order (forward, reverse, strided, i.e. wrap-arounds),
+-   with the same content as the (linear scan) lookup on the original non-static handle; unknown IDs
+-   must return NULL. */
++/* Regression test for PATCH 13 and PATCH 14. In a static handle, a lookup starts at the last result.
++   The test makes sure that each lookup finds its allocation in all these sequences: forward, reverse and
++   with a stride. The content must be the same as in the initial handle, which is not static and uses a
++   linear scan. A lookup of an unknown ID must return NULL. */
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
+@@ -30,7 +30,7 @@ int main(void)
+ 	for(k = 0; k < 3; k++)
+ 		for(i = 0; i < n; i++)
+ 		{
+-			uint j = k == 0 ? i : k == 1 ? n - 1 - i : (i * 37) % n; /* forward, reverse, strided (n is not a multiple of 37) */
++			uint j = k == 0 ? i : k == 1 ? n - 1 - i : (i * 37) % n; /* forward, reverse, with a stride (n is not a multiple of 37) */
+ 			size_t a = 0, b = 0; uint8 *pa = marshal_allocation_get(h, ids[j], &a, NULL, NULL, NULL), *pb = marshal_allocation_get(s, ids[j], &b, NULL, NULL, NULL);
+ 			if(!pa || !pb || a != b || memcmp(pa, pb, a)) { if(bad++ < 5) printf("allocation %u differs (order %u)\n", ids[j], k); }
+ 		}
+diff --git a/tests/fixed_array_test.c b/tests/fixed_array_test.c
+index e063a34..4023f84 100644
+--- a/tests/fixed_array_test.c
++++ b/tests/fixed_array_test.c
+@@ -1,6 +1,7 @@
+-/* Fixed-size arrays inside messages (ROS: float64[9] covariance, by-value struct arrays), plus bool,
+-   sequences of strings and number sequences, round-tripped C -> Marshal -> serialized -> C.
+-   PATCH 11 regression: by-value struct arrays used to convert only their first element. */
++/* Round trip of fixed-size arrays in messages: C -> Marshal -> serialized -> C. Examples from ROS are
++   float64[9] covariance and arrays of structs. The test also includes bool, sequences of strings and
++   sequences of numbers.
++   Regression test for PATCH 11: the initial code converted only the first element of a struct array. */
+ #include <stdio.h>
+ #include <string.h>
+ #include <stdint.h>
+diff --git a/tests/float_bench.c b/tests/float_bench.c
+index ea2dbb2..bc4752b 100644
+--- a/tests/float_bench.c
++++ b/tests/float_bench.c
+@@ -1,5 +1,6 @@
+-/* Float-array publish cost (LaserScan-style float32[] ranges + intensities), in-buffer path.
+-   Writes the serialized bytes to argv[2] so builds with/without MARSHAL_LITTLE_ENDIAN can be compared.
++/* Measure the cost to publish float arrays with the in-buffer path. The message is equivalent to LaserScan
++   (float32[] ranges and intensities). The program writes the serialized bytes to argv[2]. Use this file to
++   compare builds with and without MARSHAL_LITTLE_ENDIAN.
+    usage: float_bench <n_floats> <out_file> */
+ #include <stdio.h>
+ #include <stdlib.h>
+@@ -43,7 +44,7 @@ int main(int argc, char **argv)
+ 	qsort(t, it, 8, cmp);
+ 	printf("%zu floats x2 (%.1f MB): in-buffer publish %.1f us, used %zu of %zu\n", n, n * 8 / 1e6, t[it / 2], used, size);
+ 	if(argc > 2 && (f = fopen(argv[2], "wb"))) { fwrite(buf, 1, used, f); fclose(f); }
+-	{ /* memcpy baseline for the same bytes */
++	{ /* reference: memcpy of the same bytes */
+ 		uint8_t *d = malloc(n * 8); double v[50];
+ 		for(k = 0; k < it; k++) { double t0 = now_us(); memcpy(d, s.ranges.data, n * 4); memcpy(d + n * 4, s.intensities.data, n * 4); __asm__ volatile("" :: "r"(d) : "memory"); v[k] = now_us() - t0; }
+ 		qsort(v, it, 8, cmp); printf("baseline memcpy of both arrays: %.1f us\n", v[it / 2]);
+diff --git a/tests/inbuffer_test.c b/tests/inbuffer_test.c
+index 9b14838..03d4fe1 100644
+--- a/tests/inbuffer_test.c
++++ b/tests/inbuffer_test.c
+@@ -1,4 +1,4 @@
+-/* Correctness tests for marshal_inbuffer (build-in-place publishing). */
++/* Correctness tests for marshal_inbuffer, which builds messages directly in a buffer. */
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
+@@ -31,7 +31,7 @@ static uint8 *last_payload;
+ #define ALIGNED(p) (((size_t)(p) & (MARSHAL_ALLOCATION_ALIGNMENT - 1)) == 0)
+ static uint8 *abuf(size_t n) { uint8 *b = aligned_alloc(64, (n + 63) & ~(size_t)63); memset(b, 0xEE, n); return b; }
+ 
+-/* read back a few fields + payload through a verified static handle */
++/* read some fields and the payload through a verified static handle */
+ static int readback(const char *name, uint8 *buf, size_t size, const void *payload, size_t payload_size)
+ {
+ 	MarshalHandleHeader stack, *s = marshal_handle_create_static(&stack, buf, size, MARSHAL_VL_VERIFY);
+@@ -62,12 +62,12 @@ static void test(const char *name, const char *schema_text, void *msg, const voi
+ 	size_t slacks[] = {0, 12, 13, 100, 4096};
+ 	int wants_align = payload_size >= MARSHAL_ALLOCATION_ALIGN_MIN_SIZE;
+ 	printf("== %s\n", name);
+-	/* classic path (dynamic handle + write_buffer): unchanged, never padded */
++	/* standard path (dynamic handle and write_buffer): no change, and no pads */
+ 	ref_h = marshal_parser_from_c_code((char *)schema_text, payload_size + 4096, FALSE);
+ 	CHECK(marshal_transform(cache, layout, ref_h, msg, NULL), "classic transform");
+ 	ref_size = marshal_handle_write_buffer_size(ref_h); ref = malloc(ref_size); marshal_handle_write_buffer(ref_h, ref);
+ 	CHECK(readback(name, ref, ref_size, payload, payload_size), "classic message reads back");
+-	/* probe: in-buffer into a big aligned buffer gives the in-buffer message size */
++	/* build in a large aligned buffer to find the size of the in-buffer message */
+ 	probe = abuf(ref_size + (1 << 16));
+ 	h = marshal_handle_create_in_buffer(&stack, schema, probe, ref_size + (1 << 16));
+ 	CHECK(h && marshal_transform(cache, layout, h, msg, NULL), "probe transform");
+@@ -92,7 +92,7 @@ static void test(const char *name, const char *schema_text, void *msg, const voi
+ 		if(slack) { size_t k; int zero = 1; for(k = size + MARSHAL_INBUFFER_MIN_PAD; k < used; k++) zero &= buf[k] == 0; CHECK(zero, "slack %zu: filler zeroed", slack); }
+ 		marshal_handle_free(h); free(buf);
+ 	}
+-	/* slack that cannot be padded */
++	/* the remaining space is too small for the filler */
+ 	for(slack = 1; slack < MARSHAL_INBUFFER_MIN_PAD; slack += 5)
+ 	{
+ 		buf = abuf(size + slack);
+@@ -104,7 +104,7 @@ static void test(const char *name, const char *schema_text, void *msg, const voi
+ 		CHECK(readback(name, buf, size, payload, payload_size), "slack %zu: prefix of buffer is still a valid message", slack);
+ 		marshal_handle_free(h); free(buf);
+ 	}
+-	/* overflow: buffer too small for the payload -> retry with retry_size */
++	/* overflow: the buffer is too small for the payload, thus use retry_size and build again */
+ 	if(payload_size)
+ 	{
+ 		size_t small = marshal_handle_in_buffer_min_size(schema) + 64, retry; boolean over = FALSE; uint8 *big;
+@@ -125,7 +125,7 @@ static void test(const char *name, const char *schema_text, void *msg, const voi
+ 		CHECK(readback(name, buf, retry, payload, payload_size) && (!wants_align || ALIGNED(last_payload)), "overflow: rebuilt message valid%s", wants_align ? " and aligned" : "");
+ 		marshal_handle_free(h); free(buf);
+ 	}
+-	/* next_size: a buffer of that size fits the message at every address offset, always aligned */
++	/* next_size: a buffer of this size is sufficient at each address offset, and the payload is always aligned */
+ 	{
+ 		size_t next, off; int ok = 1, aligned = 1; uint8 *big = abuf(size + (1 << 16) + 64);
+ 		h = marshal_handle_create_in_buffer(&stack, schema, big, size + (1 << 16));
+@@ -144,7 +144,7 @@ static void test(const char *name, const char *schema_text, void *msg, const voi
+ 		CHECK(ok && aligned, "next_size %zu (message %zu): fits and %s at all 64 buffer offsets", next, size, wants_align ? "payload aligned" : "valid");
+ 		free(big);
+ 	}
+-	/* misaligned buffer: still a valid message */
++	/* the buffer is not aligned, but the message must be valid */
+ 	buf = abuf(size + 200);
+ 	h = marshal_handle_create_in_buffer(&stack, schema, buf + 3, size + 100);
+ 	used = h && marshal_transform(cache, layout, h, msg, NULL) ? marshal_handle_in_buffer_finish(h) : 0;
+@@ -152,7 +152,7 @@ static void test(const char *name, const char *schema_text, void *msg, const voi
+ 	if(h) marshal_handle_free(h);
+ 	free(buf);
+ 	CHECK(marshal_handle_create_in_buffer(&stack, schema, probe, marshal_handle_in_buffer_min_size(schema) - 1) == NULL, "buffer smaller than schema+root rejected");
+-	/* repeated builds into the same buffer */
++	/* build many messages in the same buffer */
+ 	{
+ 		int ok = 1;
+ 		buf = abuf(size);
+diff --git a/tests/inline_array_limit_test.c b/tests/inline_array_limit_test.c
+index 8d23b74..2f371b1 100644
+--- a/tests/inline_array_limit_test.c
++++ b/tests/inline_array_limit_test.c
+@@ -1,5 +1,5 @@
+-/* PATCH 12 regression: in-line arrays up to 256 bytes round-trip; larger ones are rejected by the
+-   parser instead of being silently truncated to (bytes & 255). */
++/* Regression test for PATCH 12. A round trip of in-line arrays up to 256 bytes must be correct. The parser
++   must reject larger arrays. The initial code changed the size to (bytes & 255), with no error. */
+ #include <stdio.h>
+ #include <string.h>
+ #include "marshal.h"
+diff --git a/tests/loan_test.c b/tests/loan_test.c
+index 02c7cda..f295be9 100644
+--- a/tests/loan_test.c
++++ b/tests/loan_test.c
+@@ -1,9 +1,11 @@
+-/* Loaned (zero-copy) publishing with Marshal in-buffer handles.
+-   The small fields are transformed from the C struct (with an empty data array), then the payload array is
+-   allocated directly in the buffer and linked into the root with marshal_pointer_root_set. The producer writes
+-   the payload in place, so Marshal never copies it.
+-   Checks: the loaned message equals the copy-path message after a Marshal -> C round trip, the payload is
+-   aligned, and compares the publish cost of both paths.
++/* Loaned (zero-copy) messages with Marshal in-buffer handles.
++   1. Marshal transforms the small fields from the C struct. The data array is empty.
++   2. The test allocates the payload array directly in the buffer. marshal_pointer_root_set connects it
++      to the root.
++   3. The producer writes the payload in position. Thus Marshal does not copy the payload.
++   The test makes sure that the loaned message and the message from the copy path are equal after a
++   Marshal -> C transform. It also makes sure that the payload is aligned. It then compares the cost of
++   the two paths.
+    usage: loan_test [iterations] */
+ #include <stdio.h>
+ #include <stdlib.h>
+@@ -20,12 +22,12 @@ static int failures = 0;
+ static double now_us(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1e6 + t.tv_nsec / 1e3; }
+ static int cmpd(const void *a, const void *b) { double x = *(const double *)a, y = *(const double *)b; return x < y ? -1 : x > y; }
+ 
+-/* producer: writes one frame of pixels (stands in for a camera driver / image filter writing its output) */
++/* Producer: write one frame of pixels. This simulates the output of a camera driver or an image filter. */
+ static void produce(uint8_t *dst, size_t n, uint32_t frame) { size_t i; for(i = 0; i < n; i += 4) { uint32_t v = (uint32_t)i * 2654435761u + frame; memcpy(&dst[i], &v, n - i < 4 ? n - i : 4); } }
+ 
+ typedef struct { const char *name, *schema; void *msg; rosidl_U8Seq *data; size_t c_size; } Case;
+ 
+-/* copy-out into a C struct (subscriber that wants a plain ROS message) */
++/* copy into a C struct, for a subscriber that must have a standard ROS message */
+ static int to_c(void *cache_back, MarshalHandleHeader *schema, MarshalHandleHeader *layout, uint8 *buf, size_t size, void *out)
+ {
+ 	MarshalHandleHeader st, *s = marshal_handle_create_static(&st, buf, size, MARSHAL_VL_VERIFY);
+@@ -46,7 +48,7 @@ static void run(Case *c, int iters)
+ 	for(k = 0; k < iters; k++)
+ 	{
+ 		double t0;
+-		/* copy path: the producer has written into its own buffer, Marshal copies it into the SHM chunk */
++		/* copy path: the producer writes into its own buffer, then Marshal copies the data into the SHM block */
+ 		produce(src, n, (uint32_t)k);
+ 		t0 = now_us();
+ 		h = marshal_handle_create_in_buffer(&st, schema, buf_copy, cap);
+@@ -56,7 +58,7 @@ static void run(Case *c, int iters)
+ 		marshal_handle_free(h);
+ 		BARRIER(buf_copy);
+ 		t_copy[k] = now_us() - t0;
+-		/* loan path: build the message around an uninitialized payload, then the producer writes into it */
++		/* loan path: build the message with a payload that is not initialized, then the producer writes the payload */
+ 		t0 = now_us();
+ 		c->data->data = NULL; c->data->size = 0;
+ 		h = marshal_handle_create_in_buffer(&st, schema, buf_loan, cap);
+@@ -77,7 +79,7 @@ static void run(Case *c, int iters)
+ 			CHECK(used == cap, "loan: finish ok");
+ 		}
+ 	}
+-	/* both buffers now hold the last frame (k = iters - 1): compare after Marshal -> C */
++	/* the two buffers now contain the last frame (k = iters - 1), thus compare them after Marshal -> C */
+ 	CHECK(to_c(back, schema, layout, buf_copy, cap, out_copy) && to_c(back, schema, layout, buf_loan, cap, out_loan), "both messages verify and transform back to C");
+ 	{
+ 		rosidl_U8Seq *dc = (rosidl_U8Seq *)((uint8_t *)out_copy + ((uint8_t *)c->data - (uint8_t *)c->msg));
+diff --git a/tests/many_alloc_test.c b/tests/many_alloc_test.c
+index c1a9096..baac9f3 100644
+--- a/tests/many_alloc_test.c
++++ b/tests/many_alloc_test.c
+@@ -1,5 +1,5 @@
+-/* Patch 7 regression test: a message needing more than 1024 deferred allocations
+-   (1500 items, each with its own string), transformed C struct -> Marshal -> C struct. */
++/* Regression test for PATCH 7. The message has more than 1024 deferred allocations (for example, 1500
++   items that each have a string). The test does the transforms C struct -> Marshal -> C struct. */
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
+@@ -45,7 +45,7 @@ int main(int argc, char **argv)
+ 	for(i = 0; ok && i < n; i++)
+ 		ok = back.data[i].value == (uint32_t)(i * 7) && back.data[i].name.data && !strcmp(back.data[i].name.data, names[i]);
+ 	printf("%s round trip of all %d items\n", ok ? "ok  " : "FAIL", n);
+-	{	/* publish path: build the same message in a caller-provided buffer */
++	{	/* publish path: build the same message in a buffer that the caller supplies */
+ 		size_t cap = marshal_handle_write_buffer_size(dst) + 4096, used; uint8 *buf = malloc(cap); MarshalHandleHeader st, *h;
+ 		t0 = now_s();
+ 		h = marshal_handle_create_in_buffer(&st, dst, buf, cap);
+diff --git a/tests/probe_transform.c b/tests/probe_transform.c
+index 8a553d8..c49ccbc 100644
+--- a/tests/probe_transform.c
++++ b/tests/probe_transform.c
+@@ -1,4 +1,4 @@
+-/* Isolate which schema constructs the C-memory -> Marshal transform handles. */
++/* Find which schema elements the transform from C memory to Marshal can convert. */
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
+diff --git a/tests/ros_msgs.h b/tests/ros_msgs.h
+index 410e7de..c46550f 100644
+--- a/tests/ros_msgs.h
++++ b/tests/ros_msgs.h
+@@ -1,7 +1,7 @@
+-/* Test fixture (no ROS dependency). The canonical copy lives in the marshal_ros repository.
+-   C structs laid out exactly like rosidl_generator_c output for the ROS 2 messages under test,
+-   plus the equivalent Marshal schema text. Strings and sequences use rosidl's
+-   {data, size, capacity} triple. */
++/* Test data definitions. They do not use ROS. The primary copy is in the marshal_ros repository.
++   The C structs have the same layout as the output of rosidl_generator_c for the ROS 2 messages in the
++   tests. Each struct has the equivalent Marshal schema text. Strings and sequences use the
++   {data, size, capacity} members of rosidl. */
+ #ifndef ROS_MSGS_H
+ #define ROS_MSGS_H
+ #include <stdint.h>

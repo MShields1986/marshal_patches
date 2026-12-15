@@ -1,0 +1,26 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: MShields1986 <matthew.shields.1986@gmail.com>
+Date: Sun, 13 Dec 2026 01:33:49 +0000
+Subject: [PATCH 13/19] Use include(CTest) so CTest/colcon find a Dart
+ configuration
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01KYvZuTCttjaf1UC5SpvkzY
+---
+ CMakeLists.txt | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 061dd1e..ad60b8f 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -65,7 +65,7 @@ install(FILES ${CMAKE_CURRENT_BINARY_DIR}/marshalConfig.cmake ${CMAKE_CURRENT_BI
+ 	DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/marshal)
+ install(FILES package.xml DESTINATION ${CMAKE_INSTALL_DATADIR}/marshal)
+ 
+-if(MARSHAL_BUILD_TESTS)
+-	enable_testing()
++include(CTest)
++if(MARSHAL_BUILD_TESTS AND BUILD_TESTING)
+ 	add_subdirectory(tests)
+ endif()

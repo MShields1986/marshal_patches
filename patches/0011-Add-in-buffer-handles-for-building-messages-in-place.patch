@@ -1,0 +1,255 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: MShields1986 <matthew.shields.1986@gmail.com>
+Date: Sun, 13 Dec 2026 01:29:34 +0000
+Subject: [PATCH 11/19] Add in-buffer handles for building messages in place
+
+marshal_handle_create_in_buffer builds a message directly in a caller
+provided buffer (e.g. a shared memory chunk): the schema is copied once,
+allocations are appended in place, the payload is copied exactly once
+and large arrays are 64-byte aligned. Also enables zero-copy "loaned"
+publishing via marshal_allocation_allocate_raw + marshal_pointer_root_set.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01KYvZuTCttjaf1UC5SpvkzY
+---
+ marshal_inbuffer.c | 149 +++++++++++++++++++++++++++++++++++++++++++++
+ marshal_inbuffer.h |  74 ++++++++++++++++++++++
+ 2 files changed, 223 insertions(+)
+ create mode 100644 marshal_inbuffer.c
+ create mode 100644 marshal_inbuffer.h
+
+diff --git a/marshal_inbuffer.c b/marshal_inbuffer.c
+new file mode 100644
+index 0000000..2805c85
+--- /dev/null
++++ b/marshal_inbuffer.c
+@@ -0,0 +1,149 @@
++/* In-buffer building for Marshal (addition, not part of upstream Marshal). See marshal_inbuffer.h. */
++#include <string.h>
++#include "forge.h"
++#define MARSHAL_INTERNAL
++#include "marshal.h"
++#include "marshal_inbuffer.h"
++
++size_t marshal_handle_header_size(MarshalHandleHeader *schema)
++{
++	size_t size = 0;
++	uint i;
++	for(i = 0; i < MARSHAL_BT_ALLOCATION; i++)
++		size += schema->sections[i].size;
++	return size;
++}
++
++/* copy one section (base + inserts, in order) of the schema to dst; returns bytes written */
++static size_t marshal_inbuffer_copy_section(MarshalHandleSection *section, uint8 *dst)
++{
++	MarshalMemoryInsertHead *insert;
++	size_t base_pos = 0, progress = 0, add;
++	if(section->size == 0)
++		return 0;
++	for(insert = section->inserts; insert != NULL; insert = insert->next)
++	{
++		add = insert->start - base_pos;
++		if(add > 0)
++		{
++			memcpy(&dst[progress], &section->base_pointer[base_pos], add);
++			progress += add;
++		}
++		if(insert->size > 0)
++		{
++			memcpy(&dst[progress], &insert[1], insert->size);
++			progress += insert->size;
++		}
++		base_pos = insert->end;
++	}
++	if(base_pos < section->base_size)
++	{
++		add = section->base_size - base_pos;
++		memcpy(&dst[progress], &section->base_pointer[base_pos], add);
++		progress += add;
++	}
++	return progress;
++}
++
++size_t marshal_handle_in_buffer_min_size(MarshalHandleHeader *schema)
++{
++	uint8 *root_struct = marshal_handle_parse_struct_find(schema, MARSHAL_TYPE_ROOT_STRUCT);
++	if(root_struct == NULL)
++		return 0;
++	return marshal_handle_header_size(schema) + MARSHAL_PACK_ALLOCATION_PACK_SIZE_GET(marshal_struct_unpack_sizeof(root_struct), 0);
++}
++
++MarshalHandleHeader *marshal_handle_create_in_buffer(MarshalHandleHeader *stack_handle, MarshalHandleHeader *schema, uint8 *buffer, size_t buffer_size)
++{
++	MarshalHandleHeader *h = stack_handle;
++	MarshalAllocationID root_id;
++	size_t offset = 0, size;
++	uint i;
++	if(buffer_size < marshal_handle_in_buffer_min_size(schema) || marshal_handle_in_buffer_min_size(schema) == 0)
++		return NULL;
++	for(i = 0; i < MARSHAL_BT_ALLOCATION; i++)
++	{
++		MarshalHandleSection *s = &h->sections[i];
++		size = marshal_inbuffer_copy_section(&schema->sections[i], &buffer[offset]);
++		s->inserts = NULL;
++		s->base_pointer = size ? &buffer[offset] : NULL;
++		s->base_size = s->base_allocated = s->size = size;
++		offset += size;
++	}
++	/* the allocation section lives in the rest of the buffer */
++	h->sections[MARSHAL_BT_ALLOCATION].inserts = NULL;
++	h->sections[MARSHAL_BT_ALLOCATION].base_pointer = &buffer[offset];
++	h->sections[MARSHAL_BT_ALLOCATION].base_allocated = buffer_size - offset;
++	h->sections[MARSHAL_BT_ALLOCATION].base_size = 0;
++	h->sections[MARSHAL_BT_ALLOCATION].size = 0;
++	h->memory_layout = NULL;
++	for(i = 0; i <= MARSHAL_BT_END_OF_HEADER; i++)
++		h->type_next[i] = schema->type_next[i];
++	h->pointer_next = 1;
++	h->aligned_allocations = 0;
++	/* schema is fixed; data may be written. Header is on the caller's stack. Overflow goes to the
++	   (initially empty) pool, which marshal_handle_free releases. */
++	h->flags = MARSHAL_HF_STATIC_HEADER | MARSHAL_HF_STACK_HEADER | MARSHAL_HF_ALIGN_ALLOCATIONS;
++	/* the header sections are a byte copy of the schema's, so reuse its signature instead of rehashing per message */
++	if(schema->flags & MARSHAL_HF_INVALID_HEADER_SIGNATURE)
++		marshal_handle_compute_header_signature(schema);
++	memcpy(&h->header_signature, &schema->header_signature, sizeof h->header_signature);
++	h->pool_memory.allocated = 0;
++	h->pool_memory.used = 0;
++	h->pool_memory.next = NULL;
++#ifdef MARSHAL_VIRTUALIZATION_ENABLED
++	h->virtualization_user = NULL;
++	h->virtualization_func = NULL;
++#endif
++	if(marshal_allocation_allocate(h, 1, MARSHAL_TYPE_ROOT_STRUCT, &root_id, NULL, 0, TRUE) == NULL || root_id != MARSHAL_ALLOCATION_ROOT_ID)
++		return NULL;
++	return h;
++}
++
++size_t marshal_handle_in_buffer_used(MarshalHandleHeader *h, boolean *overflowed)
++{
++	MarshalHandleSection *a = &h->sections[MARSHAL_BT_ALLOCATION];
++	if(overflowed != NULL)
++		*overflowed = a->inserts != NULL;
++	return (size_t)(a->base_pointer - h->sections[0].base_pointer) + a->base_size;
++}
++
++size_t marshal_handle_in_buffer_finish(MarshalHandleHeader *h)
++{
++	MarshalHandleSection *a = &h->sections[MARSHAL_BT_ALLOCATION];
++	MarshalAllocationID pad_id;
++	size_t slack, pad_content;
++	uint8 *pad;
++	if(a->inserts != NULL)
++		return 0; /* overflowed into process-local memory */
++	slack = a->base_allocated - a->base_size;
++	if(slack != 0)
++	{
++		if(slack < MARSHAL_INBUFFER_MIN_PAD)
++			return 0;
++		/* fill the rest of the buffer with an unreferenced byte allocation so it is one valid message */
++		pad_content = slack - MARSHAL_PACK_ALLOCATION_PACK_SIZE_GET(0, 0);
++		h->flags &= ~MARSHAL_HF_ALIGN_ALLOCATIONS; /* the filler itself must not be aligned */
++		pad = marshal_allocation_allocate_raw(h, pad_content, MARSHAL_TYPE_UINT8, &pad_id, NULL, 0);
++		h->flags |= MARSHAL_HF_ALIGN_ALLOCATIONS;
++		if(pad == NULL || a->inserts != NULL)
++			return 0;
++		memset(pad, 0, pad_content); /* do not publish whatever the buffer held before */
++	}
++	return marshal_handle_in_buffer_used(h, NULL);
++}
++
++size_t marshal_handle_in_buffer_retry_size(MarshalHandleHeader *h)
++{
++	/* everything serialized so far, plus worst case alignment padding for every allocation, plus room for the filler */
++	return marshal_handle_write_buffer_size(h) + (size_t)h->aligned_allocations * MARSHAL_INBUFFER_MAX_ALIGN_PAD + MARSHAL_INBUFFER_MIN_PAD;
++}
++
++size_t marshal_handle_in_buffer_next_size(MarshalHandleHeader *h)
++{
++	boolean overflowed;
++	size_t used = marshal_handle_in_buffer_used(h, &overflowed);
++	if(overflowed)
++		return marshal_handle_in_buffer_retry_size(h);
++	return used + (size_t)h->aligned_allocations * MARSHAL_INBUFFER_MAX_ALIGN_PAD + MARSHAL_INBUFFER_MIN_PAD;
++}
+diff --git a/marshal_inbuffer.h b/marshal_inbuffer.h
+new file mode 100644
+index 0000000..0050aa7
+--- /dev/null
++++ b/marshal_inbuffer.h
+@@ -0,0 +1,74 @@
++/* In-buffer building for Marshal (addition, not part of upstream Marshal).
++
++   Builds a Marshal message directly inside a caller-provided buffer (e.g. a shared-memory chunk),
++   so the payload is copied exactly once and no intermediate handle is allocated per message.
++
++   typical publisher loop:
++       schema = marshal_parser_from_c_code(schema_text, 0, FALSE);            // once
++       ...
++       h = marshal_handle_create_in_buffer(&stack, schema, buf, buf_size);    // per message
++       marshal_transform(cache, layout, h, &c_struct, NULL);                  // writes straight into buf
++       next_size = marshal_handle_in_buffer_next_size(h);                     // size the next message's buffer
++       used = marshal_handle_in_buffer_finish(h);                             // buf now holds a complete message
++       if(used == 0) { ... did not fit: size = marshal_handle_in_buffer_retry_size(h), free h,
++                       get a buffer of that size and build again (or marshal_handle_write_buffer, unaligned) ... }
++       marshal_handle_free(h);                                                // frees overflow only, never buf
++
++   Alignment: number and struct allocations with at least MARSHAL_ALLOCATION_ALIGN_MIN_SIZE content bytes
++   (default 256) get their content placed at a MARSHAL_ALLOCATION_ALIGNMENT (default 64) aligned address,
++   using unreferenced uint8 pad allocations (12..75 bytes each). Alignment is by absolute address, so it
++   also holds for any reader that maps the same shared memory (mappings are page aligned, so the address
++   modulo MARSHAL_ALLOCATION_ALIGNMENT is the same in every process) even if the chunk itself is not aligned.
++   A reader that copies the bytes elsewhere only keeps it if the copy has the same address modulo the
++   alignment. Alignment is only guaranteed for messages that fit (finish returns non-zero). Text is never aligned.
++*/
++#ifndef MARSHAL_INBUFFER_H
++#define MARSHAL_INBUFFER_H
++#ifndef MARSHAL_TYPE_ROOT_STRUCT /* marshal.h has no include guard */
++#include "marshal.h"
++#endif
++
++/* Same defaults as marshal_internal.h (PATCH 10); override both together with -D. */
++#ifndef MARSHAL_ALLOCATION_ALIGNMENT
++#define MARSHAL_ALLOCATION_ALIGNMENT 64
++#endif
++#ifndef MARSHAL_ALLOCATION_ALIGN_MIN_SIZE
++#define MARSHAL_ALLOCATION_ALIGN_MIN_SIZE 256
++#endif
++
++/* Size in bytes of the schema part (struct/union/enum sections) of a handle. */
++extern size_t marshal_handle_header_size(MarshalHandleHeader *schema);
++
++/* Minimum buffer size that can hold the schema plus an initialized root allocation. */
++extern size_t marshal_handle_in_buffer_min_size(MarshalHandleHeader *schema);
++
++/* Set up stack_handle so that its schema sections are copied to the start of buffer and all
++   allocations are appended directly after them inside buffer. A root allocation is created
++   (with default values). Returns NULL if buffer is too small for schema + root. */
++extern MarshalHandleHeader *marshal_handle_create_in_buffer(MarshalHandleHeader *stack_handle, MarshalHandleHeader *schema, uint8 *buffer, size_t buffer_size);
++
++/* Finish a handle created with marshal_handle_create_in_buffer.
++   If the whole message is contiguous in the buffer, any remaining space of at least
++   MARSHAL_INBUFFER_MIN_PAD bytes is filled with an unreferenced uint8 allocation so the entire
++   buffer is one valid Marshal message, and buffer_size is returned. If the remaining space is
++   between 1 and MARSHAL_INBUFFER_MIN_PAD - 1 bytes, or the message overflowed the buffer, 0 is
++   returned and the caller must serialize with marshal_handle_write_buffer into another buffer. */
++#define MARSHAL_INBUFFER_MIN_PAD 12
++extern size_t marshal_handle_in_buffer_finish(MarshalHandleHeader *h);
++
++/* Bytes used inside the buffer so far (schema + contiguous allocations), and whether the
++   message has overflowed into process-local memory. */
++extern size_t marshal_handle_in_buffer_used(MarshalHandleHeader *h, boolean *overflowed);
++
++/* Largest alignment pad that can be inserted before one aligned allocation. */
++#define MARSHAL_INBUFFER_MAX_ALIGN_PAD (MARSHAL_ALLOCATION_ALIGNMENT + MARSHAL_INBUFFER_MIN_PAD - 1)
++
++/* Call before marshal_handle_in_buffer_finish. A buffer size that fits the same message again at any buffer
++   address: what is used so far plus the worst-case alignment padding plus room for the filler. Use it to size
++   the next message's buffer (padding varies with the buffer address modulo MARSHAL_ALLOCATION_ALIGNMENT). */
++extern size_t marshal_handle_in_buffer_next_size(MarshalHandleHeader *h);
++
++/* After finish returned 0: a buffer size that is guaranteed to fit the same message when it is built
++   again with marshal_handle_create_in_buffer + marshal_transform (includes worst-case alignment padding). */
++extern size_t marshal_handle_in_buffer_retry_size(MarshalHandleHeader *h);
++#endif

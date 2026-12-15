@@ -1,0 +1,33 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: MShields1986 <matthew.shields.1986@gmail.com>
+Date: Sun, 13 Dec 2026 01:29:34 +0000
+Subject: [PATCH 05/19] Zero struct allocations in
+ marshal_allocation_allocate_raw (P5)
+
+Transforms never write the length members of Marshal structs (for
+"char *[len]x" the len member), so serialized messages contained stale
+heap bytes, which is an information leak when messages are sent to other
+processes. Struct allocations are now zero filled.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01KYvZuTCttjaf1UC5SpvkzY
+---
+ marshal_api_allocation.c | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/marshal_api_allocation.c b/marshal_api_allocation.c
+index 4b39074..fbcfe52 100644
+--- a/marshal_api_allocation.c
++++ b/marshal_api_allocation.c
+@@ -32,7 +32,10 @@ uint8 *marshal_allocation_allocate_raw(MarshalHandleHeader *h, size_t content_si
+ 		return NULL;
+ 	}
+ 	h->flags |= MARSHAL_HF_UPDATED_DATA;
+-	return marshal_pack_allocation_pack(buffer, content_size, type, *allocation_id, dimensions, dimension_fold_count);
++	buffer = marshal_pack_allocation_pack(buffer, content_size, type, *allocation_id, dimensions, dimension_fold_count);
++	if(MARSHAL_TYPE_IS_STRUCT(type)) /* PATCH 5: transforms do not write length members of Marshal structs; zero them instead of leaking stale heap bytes */
++		memset(buffer, 0, content_size);
++	return buffer;
+ }
+ 
+ uint8 *marshal_allocation_allocate(MarshalHandleHeader *h, size_t array_length, MarshalTypeID type, MarshalAllocationID *allocation_id, uint32 dimensions[MARSHAL_LIMIT_ALLOCATION_DIMENSIONS_FOLD_MAX], uint dimension_fold_count, boolean initialize)

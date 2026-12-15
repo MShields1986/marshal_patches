@@ -1,0 +1,897 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: MShields1986 <matthew.shields.1986@gmail.com>
+Date: Sun, 13 Dec 2026 01:31:24 +0000
+Subject: [PATCH 12/19] Add CMake build, colcon package manifest, tests and
+ upstream import script
+
+- CMakeLists.txt builds libmarshal (static, PIC) from the library sources
+  plus marshal_inbuffer.c, installs headers and a marshal:: CMake package;
+  options for ASan/UBSan and Marshal's DEBUG checks.
+- package.xml so colcon can build it as a plain CMake package.
+- tests: in-buffer build/alignment, >1024 allocations, loaned publish,
+  memory-layout transform probes (CTest), float conversion benchmark.
+- scripts/import-upstream.sh for new unravel.zip drops.
+- .gitattributes disables any line ending conversion.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01KYvZuTCttjaf1UC5SpvkzY
+---
+ .gitattributes               |   2 +
+ CMakeLists.txt               |  71 ++++++++++++++
+ README.md                    |  60 ++++++++++++
+ cmake/marshalConfig.cmake.in |   3 +
+ package.xml                  |  15 +++
+ scripts/import-upstream.sh   |  20 ++++
+ tests/CMakeLists.txt         |  20 ++++
+ tests/float_bench.c          |  52 ++++++++++
+ tests/inbuffer_test.c        | 181 +++++++++++++++++++++++++++++++++++
+ tests/loan_test.c            | 125 ++++++++++++++++++++++++
+ tests/many_alloc_test.c      |  59 ++++++++++++
+ tests/probe_transform.c      |  42 ++++++++
+ tests/ros_msgs.h             | 123 ++++++++++++++++++++++++
+ 13 files changed, 773 insertions(+)
+ create mode 100644 .gitattributes
+ create mode 100644 CMakeLists.txt
+ create mode 100644 README.md
+ create mode 100644 cmake/marshalConfig.cmake.in
+ create mode 100644 package.xml
+ create mode 100755 scripts/import-upstream.sh
+ create mode 100644 tests/CMakeLists.txt
+ create mode 100644 tests/float_bench.c
+ create mode 100644 tests/inbuffer_test.c
+ create mode 100644 tests/loan_test.c
+ create mode 100644 tests/many_alloc_test.c
+ create mode 100644 tests/probe_transform.c
+ create mode 100644 tests/ros_msgs.h
+
+diff --git a/.gitattributes b/.gitattributes
+new file mode 100644
+index 0000000..01aa06d
+--- /dev/null
++++ b/.gitattributes
+@@ -0,0 +1,2 @@
++# Upstream sources keep their CRLF line endings; never convert anything.
++* -text
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+new file mode 100644
+index 0000000..061dd1e
+--- /dev/null
++++ b/CMakeLists.txt
+@@ -0,0 +1,71 @@
++cmake_minimum_required(VERSION 3.16)
++project(marshal VERSION 0.1.0 LANGUAGES C)
++
++option(MARSHAL_BUILD_TESTS "Build the tests and benchmarks" ON)
++option(MARSHAL_SANITIZE "Build everything with AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
++option(MARSHAL_DEBUG_CHECKS "Define DEBUG, which enables Marshal's own runtime checks and error printing" OFF)
++
++if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
++	set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
++endif()
++if(MARSHAL_SANITIZE)
++	add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer)
++	add_link_options(-fsanitize=address,undefined)
++endif()
++
++# Library sources: everything from unravel.zip except programs, tests, demos and superseded files,
++# plus the in-buffer API (marshal_inbuffer.c) added in this fork.
++set(MARSHAL_SOURCES
++	f_math.c f_matrix_make.c f_noise.c f_path.c f_sort.c f_text.c f_types.c marshal_access.c 
++	marshal_allocations.c marshal_api_access.c marshal_api_allocation.c marshal_api_enum.c 
++	marshal_api_generated.c marshal_api_pointer.c marshal_api_struct.c marshal_api_text.c 
++	marshal_api_types.c marshal_api_union.c marshal_buffer.c marshal_code_gen_access.c 
++	marshal_code_gen_convert.c marshal_code_gen.c marshal_code_gen_test.c 
++	marshal_conversion_generated.c marshal_convert_enum.c marshal_convert.c marshal_convert_text.c 
++	marshal_debug_print.c marshal_enum.c marshal_generated_access_api.c marshal_generated_convert2.c 
++	marshal_generated_convert.c marshal_generated.c marshal_handle.c marshal_micro.c 
++	marshal_pack_allocation.c marshal_pack_enum.c marshal_pack_struct.c marshal_pack_union.c 
++	marshal_parser_create_marshal.c marshal_parser_create_memory_layout.c marshal_parser_expression.c 
++	marshal_parser_layout.c marshal_parser.c marshal_section.c marshal_structure.c 
++	marshal_test_generated.c marshal_transform2.c marshal_transform_allocation.c 
++	marshal_transform_compile.c marshal_transform_compiler.c marshal_transform_execute.c 
++	marshal_transform_free.c marshal_transform_type_match.c marshal_transform_union.c 
++	marshal_transform_work_order.c marshal_traverse_enum.c marshal_traverse_struct.c marshal_units.c 
++	marshal_verify.c marshal_inbuffer.c 
++)
++set(MARSHAL_PUBLIC_HEADERS marshal.h marshal_internal.h marshal_inbuffer.h dependable_c.h forge.h)
++
++add_library(marshal ${MARSHAL_SOURCES})
++add_library(marshal::marshal ALIAS marshal)
++target_include_directories(marshal PUBLIC
++	$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}>
++	$<INSTALL_INTERFACE:include/marshal>)
++# Upstream code is warning heavy and targets MSVC first; do not drown users' builds in it.
++target_compile_options(marshal PRIVATE $<$<C_COMPILER_ID:GNU,Clang,AppleClang>:-w> $<$<C_COMPILER_ID:MSVC>:/w>)
++if(MARSHAL_DEBUG_CHECKS)
++	target_compile_definitions(marshal PUBLIC DEBUG)
++endif()
++if(NOT MSVC)
++	target_link_libraries(marshal PUBLIC m)
++endif()
++set_target_properties(marshal PROPERTIES POSITION_INDEPENDENT_CODE ON)
++
++include(GNUInstallDirs)
++include(CMakePackageConfigHelpers)
++install(TARGETS marshal EXPORT marshalTargets
++	ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
++	LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
++	RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
++install(FILES ${MARSHAL_PUBLIC_HEADERS} DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/marshal)
++install(EXPORT marshalTargets NAMESPACE marshal:: DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/marshal)
++configure_package_config_file(cmake/marshalConfig.cmake.in ${CMAKE_CURRENT_BINARY_DIR}/marshalConfig.cmake
++	INSTALL_DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/marshal)
++write_basic_package_version_file(${CMAKE_CURRENT_BINARY_DIR}/marshalConfigVersion.cmake COMPATIBILITY SameMinorVersion)
++install(FILES ${CMAKE_CURRENT_BINARY_DIR}/marshalConfig.cmake ${CMAKE_CURRENT_BINARY_DIR}/marshalConfigVersion.cmake
++	DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/marshal)
++install(FILES package.xml DESTINATION ${CMAKE_INSTALL_DATADIR}/marshal)
++
++if(MARSHAL_BUILD_TESTS)
++	enable_testing()
++	add_subdirectory(tests)
++endif()
+diff --git a/README.md b/README.md
+new file mode 100644
+index 0000000..104313f
+--- /dev/null
++++ b/README.md
+@@ -0,0 +1,60 @@
++# marshal (patched fork)
++
++[Marshal](https://unravel.org) is Eskil Steenberg's C serialization library ("always serialized" data:
++a message is one contiguous, self-describing byte buffer that can be read in place). This repository
++tracks the upstream source drops and carries the fixes and additions made while evaluating Marshal as
++the message format for ROS 2 shared-memory transport (see the `marshal_ros` repository).
++
++## Branches
++
++| branch / tag | content |
++|---|---|
++| `upstream` | unmodified `unravel.zip` contents, one commit per release (CRLF line endings kept) |
++| `upstream/<date>` tags | each imported release |
++| `main` | `upstream` + one commit per patch below + build system and tests |
++
++Updating to a new release: `scripts/import-upstream.sh unravel.zip <date>`, then `git rebase upstream main`
++and run the tests. Each patch is its own commit, so the bug fixes can also be sent upstream individually.
++
++## Patches on `main`
++
++| | kind | change |
++|---|---|---|
++| P1 | bug | parser left the member `completed` flag uninitialised; every schema failed with GCC/Clang |
++| P2 | bug | out-of-bounds read of `marshal_type_shift` for custom types |
++| P3 | bug | wrong C layout offsets after nested by-value structs |
++| P4 | bug | `1 < 31` instead of `1 << 31` in `marshal_handle_free` |
++| P5 | bug | struct allocations not zeroed: stale heap bytes were serialized into messages |
++| P7 | bug | stack buffer overflow in transforms with more than 1024 deferred allocations |
++| P6 | perf | no redundant `memset` of number arrays before converting into them |
++| P8 | perf | native (memcpy) same-type conversions on little-endian targets |
++| P9 | perf | hash index for the transform allocation list (O(n^2) -> O(n) in allocation count) |
++| P10 | feature | optional 64-byte alignment of large allocation contents |
++| | feature | in-buffer handles (`marshal_inbuffer.h`): build a message directly in a caller buffer such as a shared-memory chunk; enables zero-copy loaned publishing |
++
++Patches are marked with `PATCH n` comments at their sites.
++
++## Build
++
++```sh
++cmake -S . -B build && cmake --build build -j && (cd build && ctest)
++cmake -S . -B build-asan -DCMAKE_BUILD_TYPE=Debug -DMARSHAL_SANITIZE=ON -DMARSHAL_DEBUG_CHECKS=ON
++```
++
++Installs `libmarshal.a`, headers under `include/marshal/` and a CMake package (`find_package(marshal)`,
++target `marshal::marshal`). The repository is also a plain-CMake colcon package (`package.xml`), so it can
++be dropped into a ROS 2 workspace.
++
++## Schema notes
++
++* Marshal's text length counts the terminating NUL. For C strings whose length member excludes it (e.g.
++  rosidl `String.size`) declare `char *[x_size + 1]x;`.
++* Transforms do not write length members into the Marshal side (they read 0 there since P5); readers
++  should use the allocation size.
++
++## License
++
++Upstream Marshal is distributed under a permissive "permission to use, copy, modify, and/or distribute
++... for any purpose" grant (0BSD-style), stated in `marshal.h`. The bundled Forge utility files
++(`forge.h`, `f_*.c`) carry no license header of their own; they are assumed to be under the same terms
++as the rest of the release. Changes in this repository are under the same terms.
+diff --git a/cmake/marshalConfig.cmake.in b/cmake/marshalConfig.cmake.in
+new file mode 100644
+index 0000000..c33504e
+--- /dev/null
++++ b/cmake/marshalConfig.cmake.in
+@@ -0,0 +1,3 @@
++@PACKAGE_INIT@
++include("${CMAKE_CURRENT_LIST_DIR}/marshalTargets.cmake")
++check_required_components(marshal)
+diff --git a/package.xml b/package.xml
+new file mode 100644
+index 0000000..7b4756b
+--- /dev/null
++++ b/package.xml
+@@ -0,0 +1,15 @@
++<?xml version="1.0"?>
++<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
++<package format="3">
++  <name>marshal</name>
++  <version>0.1.0</version>
++  <description>Eskil Steenberg's Marshal serialization library (from unravel.org) with bug fixes, publish-path optimisations and in-buffer (shared memory) message building.</description>
++  <maintainer email="matthew.shields.1986@gmail.com">MShields1986</maintainer>
++  <license>0BSD</license>
++  <url type="website">https://unravel.org</url>
++  <author>Eskil Steenberg Hald</author>
++  <buildtool_depend>cmake</buildtool_depend>
++  <export>
++    <build_type>cmake</build_type>
++  </export>
++</package>
+diff --git a/scripts/import-upstream.sh b/scripts/import-upstream.sh
+new file mode 100755
+index 0000000..b134c1f
+--- /dev/null
++++ b/scripts/import-upstream.sh
+@@ -0,0 +1,20 @@
++#!/bin/sh
++# Import a new unravel.zip release onto the `upstream` branch, then rebase `main` onto it.
++# usage: scripts/import-upstream.sh <path/to/unravel.zip> <tag-date, e.g. 2027-01-15>
++set -eu
++ZIP=$(realpath "$1"); TAG="upstream/$2"
++[ -z "$(git status --porcelain)" ] || { echo "working tree not clean" >&2; exit 1; }
++START=$(git rev-parse --abbrev-ref HEAD)
++TMP=$(mktemp -d)
++unzip -q "$ZIP" -d "$TMP"
++git checkout -q upstream
++git ls-files -z | xargs -0 git rm -q
++cp -a "$TMP"/. .
++rm -rf "$TMP"
++git add -A
++git commit -q -m "Import unravel.zip ($2)
++
++sha256 $(sha256sum "$ZIP" | cut -d' ' -f1)"
++git tag "$TAG"
++git checkout -q "$START"
++echo "Imported as $TAG. Now: git rebase upstream main   (then cmake --build + ctest)"
+diff --git a/tests/CMakeLists.txt b/tests/CMakeLists.txt
+new file mode 100644
+index 0000000..55d0387
+--- /dev/null
++++ b/tests/CMakeLists.txt
+@@ -0,0 +1,20 @@
++function(marshal_program name)
++	add_executable(${name} ${name}.c)
++	target_link_libraries(${name} PRIVATE marshal::marshal)
++endfunction()
++
++foreach(t inbuffer_test many_alloc_test loan_test probe_transform float_bench)
++	marshal_program(${t})
++endforeach()
++
++add_test(NAME inbuffer COMMAND inbuffer_test)
++add_test(NAME many_allocations_1023 COMMAND many_alloc_test 1023)
++add_test(NAME many_allocations_1025 COMMAND many_alloc_test 1025)
++add_test(NAME many_allocations_20000 COMMAND many_alloc_test 20000)
++add_test(NAME loaned_publish COMMAND loan_test 3)
++foreach(case RANGE 1 9)
++	add_test(NAME transform_probe_${case} COMMAND probe_transform ${case})
++	set_tests_properties(transform_probe_${case} PROPERTIES PASS_REGULAR_EXPRESSION "transform OK" FAIL_REGULAR_EXPRESSION "FAIL")
++endforeach()
++# The tests do not free every C-side string they get back from Marshal -> C transforms.
++set_property(TEST many_allocations_1023 many_allocations_1025 many_allocations_20000 loaned_publish APPEND PROPERTY ENVIRONMENT "ASAN_OPTIONS=detect_leaks=0")
+diff --git a/tests/float_bench.c b/tests/float_bench.c
+new file mode 100644
+index 0000000..ea2dbb2
+--- /dev/null
++++ b/tests/float_bench.c
+@@ -0,0 +1,52 @@
++/* Float-array publish cost (LaserScan-style float32[] ranges + intensities), in-buffer path.
++   Writes the serialized bytes to argv[2] so builds with/without MARSHAL_LITTLE_ENDIAN can be compared.
++   usage: float_bench <n_floats> <out_file> */
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <stdint.h>
++#include <time.h>
++#include "marshal.h"
++#include "marshal_inbuffer.h"
++
++typedef struct { float *data; uint64_t size; } F32Seq;
++typedef struct { float angle_min, angle_max, angle_increment, time_increment, scan_time, range_min, range_max; F32Seq ranges, intensities; } Scan;
++static const char *schema =
++	"struct{\n"
++	"	float angle_min;\n	float angle_max;\n	float angle_increment;\n	float time_increment;\n	float scan_time;\n	float range_min;\n	float range_max;\n"
++	"	float *[ranges_size]ranges;\n	uint64 ranges_size;\n"
++	"	float *[intensities_size]intensities;\n	uint64 intensities_size;\n"
++	"}root;\n";
++static double now_us(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1e6 + t.tv_nsec / 1e3; }
++static int cmp(const void *a, const void *b) { double x = *(const double *)a, y = *(const double *)b; return x < y ? -1 : x > y; }
++
++int main(int argc, char **argv)
++{
++	size_t n = argc > 1 ? strtoul(argv[1], NULL, 10) : 1000000, i, size, used = 0; int k, it = 50; double t[50];
++	Scan s = {-3.14f, 3.14f, 0.001f, 0.0f, 0.1f, 0.1f, 30.0f, {0, 0}, {0, 0}};
++	MarshalHandleHeader *layout = marshal_parser_from_c_code((char *)schema, 0, TRUE), *sch = marshal_parser_from_c_code((char *)schema, 0, FALSE), st, *h;
++	void *cache = marshal_transform_create(layout, sch, TRUE, FALSE);
++	uint8_t *buf; FILE *f;
++	s.ranges.data = malloc(n * 4); s.intensities.data = malloc(n * 4); s.ranges.size = s.intensities.size = n;
++	for(i = 0; i < n; i++) { s.ranges.data[i] = 1.0f + i * 0.001f; s.intensities.data[i] = (float)(i % 255); }
++	size = marshal_handle_in_buffer_min_size(sch) + 2 * (n * 4 + 12 + MARSHAL_INBUFFER_MAX_ALIGN_PAD) + 64;
++	buf = malloc(size); memset(buf, 0, size);
++	for(k = 0; k < it; k++)
++	{
++		double t0 = now_us();
++		h = marshal_handle_create_in_buffer(&st, sch, buf, size);
++		if(!h || !marshal_transform(cache, layout, h, (uint8 *)&s, NULL)) { printf("FAIL transform\n"); return 1; }
++		used = marshal_handle_in_buffer_finish(h);
++		marshal_handle_free(h);
++		t[k] = now_us() - t0;
++	}
++	qsort(t, it, 8, cmp);
++	printf("%zu floats x2 (%.1f MB): in-buffer publish %.1f us, used %zu of %zu\n", n, n * 8 / 1e6, t[it / 2], used, size);
++	if(argc > 2 && (f = fopen(argv[2], "wb"))) { fwrite(buf, 1, used, f); fclose(f); }
++	{ /* memcpy baseline for the same bytes */
++		uint8_t *d = malloc(n * 8); double v[50];
++		for(k = 0; k < it; k++) { double t0 = now_us(); memcpy(d, s.ranges.data, n * 4); memcpy(d + n * 4, s.intensities.data, n * 4); __asm__ volatile("" :: "r"(d) : "memory"); v[k] = now_us() - t0; }
++		qsort(v, it, 8, cmp); printf("baseline memcpy of both arrays: %.1f us\n", v[it / 2]);
++	}
++	return 0;
++}
+diff --git a/tests/inbuffer_test.c b/tests/inbuffer_test.c
+new file mode 100644
+index 0000000..9b14838
+--- /dev/null
++++ b/tests/inbuffer_test.c
+@@ -0,0 +1,181 @@
++/* Correctness tests for marshal_inbuffer (build-in-place publishing). */
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include "ros_msgs.h"
++#include "marshal.h"
++#include "marshal_inbuffer.h"
++
++static int failures = 0;
++#define CHECK(cond, ...) do { if(cond) printf("  ok   "); else { printf("  FAIL "); failures++; } printf(__VA_ARGS__); printf("\n"); } while(0)
++
++static geometry_msgs_PoseStamped pose = {{{1700000000, 5}, {"map", 3, 4}}, {{1.5, -2.25, 3.0}, {0.0, 0.0, 0.7071068, 0.7071068}}};
++static sensor_msgs_Image img; static sensor_msgs_PointCloud2 cloud;
++static sensor_msgs_PointField fields[4] = {{{"x", 1, 2}, 0, 7, 1}, {{"y", 1, 2}, 4, 7, 1}, {{"z", 1, 2}, 8, 7, 1}, {{"intensity", 9, 10}, 12, 7, 1}};
++
++static void setup(void)
++{
++	size_t i;
++	img.header.stamp.sec = 42; img.header.frame_id.data = "camera_optical"; img.header.frame_id.size = 14; img.header.frame_id.capacity = 15;
++	img.height = 48; img.width = 64; img.encoding.data = "rgb8"; img.encoding.size = 4; img.encoding.capacity = 5; img.step = 64 * 3;
++	img.data.size = img.data.capacity = 64 * 48 * 3; img.data.data = malloc(img.data.size);
++	for(i = 0; i < img.data.size; i++) img.data.data[i] = (uint8_t)(i * 31 + 7);
++	cloud.header.stamp.sec = 7; cloud.header.frame_id.data = "lidar"; cloud.header.frame_id.size = 5; cloud.header.frame_id.capacity = 6;
++	cloud.height = 1; cloud.width = 1000; cloud.fields.data = fields; cloud.fields.size = cloud.fields.capacity = 4;
++	cloud.point_step = 16; cloud.row_step = 16000; cloud.is_dense = true;
++	cloud.data.size = cloud.data.capacity = 16000; cloud.data.data = malloc(cloud.data.size);
++	for(i = 0; i < cloud.data.size / 4; i++) ((float *)cloud.data.data)[i] = (float)i * 0.25f;
++}
++
++static uint8 *last_payload;
++#define ALIGNED(p) (((size_t)(p) & (MARSHAL_ALLOCATION_ALIGNMENT - 1)) == 0)
++static uint8 *abuf(size_t n) { uint8 *b = aligned_alloc(64, (n + 63) & ~(size_t)63); memset(b, 0xEE, n); return b; }
++
++/* read back a few fields + payload through a verified static handle */
++static int readback(const char *name, uint8 *buf, size_t size, const void *payload, size_t payload_size)
++{
++	MarshalHandleHeader stack, *s = marshal_handle_create_static(&stack, buf, size, MARSHAL_VL_VERIFY);
++	MarshalAccessReturnCode rc; MarshalAllocationID hdr, st;
++	if(!s) return 0;
++	hdr = marshal_pointer_root_get(s, "header", &rc); st = marshal_pointer_get(s, hdr, "stamp", &rc);
++	if(!strcmp(name, "PoseStamped"))
++	{
++		MarshalAllocationID p = marshal_pointer_get(s, marshal_pointer_root_get(s, "pose", &rc), "position", &rc);
++		char *f = marshal_text_get(s, hdr, "frame_id", NULL, &rc);
++		return marshal_int32_get(s, st, "sec", 0, NULL) == 1700000000 && marshal_real64_get(s, p, "y", 0, NULL) == -2.25 && f && !strcmp(f, "map");
++	} else
++	{
++		MarshalTypeID type; uint32 dims[MARSHAL_LIMIT_ALLOCATION_DIMENSIONS_FOLD_MAX]; uint folds; size_t ps;
++		uint8 *p = marshal_allocation_get(s, marshal_pointer_root_get(s, "data", &rc), &ps, &type, dims, &folds);
++		last_payload = p;
++		return p && ps == payload_size && !memcmp(p, payload, ps);
++	}
++}
++
++static void test(const char *name, const char *schema_text, void *msg, const void *payload, size_t payload_size)
++{
++	MarshalHandleHeader *layout = marshal_parser_from_c_code((char *)schema_text, 0, TRUE);
++	MarshalHandleHeader *schema = marshal_parser_from_c_code((char *)schema_text, 0, FALSE);
++	void *cache = marshal_transform_create(layout, schema, TRUE, FALSE);
++	MarshalHandleHeader *ref_h, stack, *h;
++	uint8 *ref, *probe, *buf; size_t ref_size, size, used, slack; int i;
++	size_t slacks[] = {0, 12, 13, 100, 4096};
++	int wants_align = payload_size >= MARSHAL_ALLOCATION_ALIGN_MIN_SIZE;
++	printf("== %s\n", name);
++	/* classic path (dynamic handle + write_buffer): unchanged, never padded */
++	ref_h = marshal_parser_from_c_code((char *)schema_text, payload_size + 4096, FALSE);
++	CHECK(marshal_transform(cache, layout, ref_h, msg, NULL), "classic transform");
++	ref_size = marshal_handle_write_buffer_size(ref_h); ref = malloc(ref_size); marshal_handle_write_buffer(ref_h, ref);
++	CHECK(readback(name, ref, ref_size, payload, payload_size), "classic message reads back");
++	/* probe: in-buffer into a big aligned buffer gives the in-buffer message size */
++	probe = abuf(ref_size + (1 << 16));
++	h = marshal_handle_create_in_buffer(&stack, schema, probe, ref_size + (1 << 16));
++	CHECK(h && marshal_transform(cache, layout, h, msg, NULL), "probe transform");
++	size = marshal_handle_in_buffer_used(h, NULL); marshal_handle_free(h);
++	printf("  info header (schema) %zu bytes, classic message %zu bytes, in-buffer message %zu bytes (+%zu padding)\n", marshal_handle_header_size(schema), ref_size, size, size - ref_size);
++	if(!wants_align) CHECK(size == ref_size && !memcmp(probe, ref, ref_size), "no large allocations: in-buffer bytes identical to classic");
++	else CHECK(size > ref_size && size <= ref_size + 76, "payload padding between 1 and 76 bytes");
++	for(i = 0; i < 5; i++)
++	{
++		slack = slacks[i];
++		buf = abuf(size + slack);
++		h = marshal_handle_create_in_buffer(&stack, schema, buf, size + slack);
++		CHECK(h != NULL, "slack %zu: create_in_buffer", slack);
++		if(!h) continue;
++		CHECK(marshal_transform(cache, layout, h, msg, NULL), "slack %zu: transform into buffer", slack);
++		used = marshal_handle_in_buffer_finish(h);
++		CHECK(used == size + slack, "slack %zu: finish -> %zu (buffer full, valid)", slack, used);
++		if(slack == 0) CHECK(!memcmp(buf, probe, size), "slack 0: bytes identical to probe build (despite 0xEE pre-fill)");
++		last_payload = NULL;
++		CHECK(used && readback(name, buf, used, payload, payload_size), "slack %zu: verified static handle reads back correctly", slack);
++		if(wants_align) CHECK(ALIGNED(last_payload) && ALIGNED(last_payload - buf), "slack %zu: payload at offset %zu, %d-byte aligned", slack, (size_t)(last_payload - buf), MARSHAL_ALLOCATION_ALIGNMENT);
++		if(slack) { size_t k; int zero = 1; for(k = size + MARSHAL_INBUFFER_MIN_PAD; k < used; k++) zero &= buf[k] == 0; CHECK(zero, "slack %zu: filler zeroed", slack); }
++		marshal_handle_free(h); free(buf);
++	}
++	/* slack that cannot be padded */
++	for(slack = 1; slack < MARSHAL_INBUFFER_MIN_PAD; slack += 5)
++	{
++		buf = abuf(size + slack);
++		h = marshal_handle_create_in_buffer(&stack, schema, buf, size + slack);
++		marshal_transform(cache, layout, h, msg, NULL);
++		used = marshal_handle_in_buffer_finish(h);
++		CHECK(used == 0, "slack %zu: finish refuses (cannot pad), returns 0", slack);
++		CHECK(marshal_handle_in_buffer_used(h, NULL) == size, "slack %zu: used() reports exact message size %zu", slack, marshal_handle_in_buffer_used(h, NULL));
++		CHECK(readback(name, buf, size, payload, payload_size), "slack %zu: prefix of buffer is still a valid message", slack);
++		marshal_handle_free(h); free(buf);
++	}
++	/* overflow: buffer too small for the payload -> retry with retry_size */
++	if(payload_size)
++	{
++		size_t small = marshal_handle_in_buffer_min_size(schema) + 64, retry; boolean over = FALSE; uint8 *big;
++		buf = abuf(small);
++		h = marshal_handle_create_in_buffer(&stack, schema, buf, small);
++		CHECK(h != NULL, "overflow: create_in_buffer with %zu bytes", small);
++		CHECK(marshal_transform(cache, layout, h, msg, NULL), "overflow: transform still succeeds");
++		marshal_handle_in_buffer_used(h, &over);
++		CHECK(over && marshal_handle_in_buffer_finish(h) == 0, "overflow: detected, finish returns 0");
++		big = malloc(marshal_handle_write_buffer_size(h)); marshal_handle_write_buffer(h, big);
++		CHECK(readback(name, big, marshal_handle_write_buffer_size(h), payload, payload_size), "overflow: write_buffer fallback is a valid message");
++		retry = marshal_handle_in_buffer_retry_size(h);
++		marshal_handle_free(h); free(buf); free(big);
++		CHECK(retry >= size + MARSHAL_INBUFFER_MIN_PAD, "overflow: retry size %zu >= message %zu", retry, size);
++		buf = abuf(retry);
++		h = marshal_handle_create_in_buffer(&stack, schema, buf, retry);
++		CHECK(h && marshal_transform(cache, layout, h, msg, NULL) && marshal_handle_in_buffer_used(h, NULL) == size && marshal_handle_in_buffer_finish(h) == retry, "overflow: rebuild in retry-size buffer fits, same message size");
++		CHECK(readback(name, buf, retry, payload, payload_size) && (!wants_align || ALIGNED(last_payload)), "overflow: rebuilt message valid%s", wants_align ? " and aligned" : "");
++		marshal_handle_free(h); free(buf);
++	}
++	/* next_size: a buffer of that size fits the message at every address offset, always aligned */
++	{
++		size_t next, off; int ok = 1, aligned = 1; uint8 *big = abuf(size + (1 << 16) + 64);
++		h = marshal_handle_create_in_buffer(&stack, schema, big, size + (1 << 16));
++		marshal_transform(cache, layout, h, msg, NULL);
++		next = marshal_handle_in_buffer_next_size(h);
++		marshal_handle_free(h);
++		for(off = 0; off < 64; off++)
++		{
++			h = marshal_handle_create_in_buffer(&stack, schema, big + off, next);
++			used = h && marshal_transform(cache, layout, h, msg, NULL) ? marshal_handle_in_buffer_finish(h) : 0;
++			last_payload = NULL;
++			ok &= used == next && readback(name, big + off, used, payload, payload_size);
++			if(wants_align) aligned &= ALIGNED(last_payload);
++			if(h) marshal_handle_free(h);
++		}
++		CHECK(ok && aligned, "next_size %zu (message %zu): fits and %s at all 64 buffer offsets", next, size, wants_align ? "payload aligned" : "valid");
++		free(big);
++	}
++	/* misaligned buffer: still a valid message */
++	buf = abuf(size + 200);
++	h = marshal_handle_create_in_buffer(&stack, schema, buf + 3, size + 100);
++	used = h && marshal_transform(cache, layout, h, msg, NULL) ? marshal_handle_in_buffer_finish(h) : 0;
++	CHECK(used == size + 100 && readback(name, buf + 3, used, payload, payload_size), "buffer at odd address: valid message");
++	if(h) marshal_handle_free(h);
++	free(buf);
++	CHECK(marshal_handle_create_in_buffer(&stack, schema, probe, marshal_handle_in_buffer_min_size(schema) - 1) == NULL, "buffer smaller than schema+root rejected");
++	/* repeated builds into the same buffer */
++	{
++		int ok = 1;
++		buf = abuf(size);
++		for(i = 0; i < 100; i++)
++		{
++			h = marshal_handle_create_in_buffer(&stack, schema, buf, size);
++			ok &= h && marshal_transform(cache, layout, h, msg, NULL) && marshal_handle_in_buffer_finish(h) == size && !memcmp(buf, probe, size);
++			if(h) marshal_handle_free(h);
++		}
++		CHECK(ok, "100 rebuilds into the same buffer all identical");
++		free(buf);
++	}
++	marshal_handle_free(ref_h); free(ref); free(probe);
++	marshal_transform_destroy(cache); marshal_handle_free(layout); marshal_handle_free(schema);
++}
++
++int main(void)
++{
++	setvbuf(stdout, NULL, _IONBF, 0);
++	setup();
++	test("PoseStamped", schema_pose_stamped, &pose, NULL, 0);
++	test("Image", schema_image, &img, img.data.data, img.data.size);
++	test("PointCloud2", schema_pointcloud2, &cloud, cloud.data.data, cloud.data.size);
++	printf("\n%d failure(s)\n", failures);
++	return failures != 0;
++}
+diff --git a/tests/loan_test.c b/tests/loan_test.c
+new file mode 100644
+index 0000000..02c7cda
+--- /dev/null
++++ b/tests/loan_test.c
+@@ -0,0 +1,125 @@
++/* Loaned (zero-copy) publishing with Marshal in-buffer handles.
++   The small fields are transformed from the C struct (with an empty data array), then the payload array is
++   allocated directly in the buffer and linked into the root with marshal_pointer_root_set. The producer writes
++   the payload in place, so Marshal never copies it.
++   Checks: the loaned message equals the copy-path message after a Marshal -> C round trip, the payload is
++   aligned, and compares the publish cost of both paths.
++   usage: loan_test [iterations] */
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <stdint.h>
++#include <time.h>
++#include "ros_msgs.h"
++#include "marshal.h"
++#include "marshal_inbuffer.h"
++
++#define BARRIER(p) __asm__ volatile("" :: "r"(p) : "memory")
++static int failures = 0;
++#define CHECK(cond, ...) do { if(cond) printf("  ok   "); else { printf("  FAIL "); failures++; } printf(__VA_ARGS__); printf("\n"); } while(0)
++static double now_us(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1e6 + t.tv_nsec / 1e3; }
++static int cmpd(const void *a, const void *b) { double x = *(const double *)a, y = *(const double *)b; return x < y ? -1 : x > y; }
++
++/* producer: writes one frame of pixels (stands in for a camera driver / image filter writing its output) */
++static void produce(uint8_t *dst, size_t n, uint32_t frame) { size_t i; for(i = 0; i < n; i += 4) { uint32_t v = (uint32_t)i * 2654435761u + frame; memcpy(&dst[i], &v, n - i < 4 ? n - i : 4); } }
++
++typedef struct { const char *name, *schema; void *msg; rosidl_U8Seq *data; size_t c_size; } Case;
++
++/* copy-out into a C struct (subscriber that wants a plain ROS message) */
++static int to_c(void *cache_back, MarshalHandleHeader *schema, MarshalHandleHeader *layout, uint8 *buf, size_t size, void *out)
++{
++	MarshalHandleHeader st, *s = marshal_handle_create_static(&st, buf, size, MARSHAL_VL_VERIFY);
++	if(!s) return 0;
++	return marshal_transform(cache_back, s, layout, NULL, out);
++}
++
++static void run(Case *c, int iters)
++{
++	MarshalHandleHeader *layout = marshal_parser_from_c_code((char *)c->schema, 0, TRUE), *schema = marshal_parser_from_c_code((char *)c->schema, 0, FALSE), st, *h;
++	void *cache = marshal_transform_create(layout, schema, TRUE, FALSE), *back = marshal_transform_create(schema, layout, FALSE, TRUE);
++	size_t n = c->data->size, cap = n + (1 << 16), used, next = 0; uint8_t *src = c->data->data;
++	uint8_t *buf_copy = aligned_alloc(64, cap), *buf_loan = aligned_alloc(64, cap), *payload = NULL;
++	double t_copy[200], t_loan[200], t_fill[200]; int k; MarshalAllocationID id; MarshalAccessReturnCode rc;
++	void *out_copy = calloc(1, c->c_size), *out_loan = calloc(1, c->c_size);
++	printf("== %s (%zu byte payload)\n", c->name, n);
++	memset(buf_copy, 0, cap); memset(buf_loan, 0, cap);
++	for(k = 0; k < iters; k++)
++	{
++		double t0;
++		/* copy path: the producer has written into its own buffer, Marshal copies it into the SHM chunk */
++		produce(src, n, (uint32_t)k);
++		t0 = now_us();
++		h = marshal_handle_create_in_buffer(&st, schema, buf_copy, cap);
++		marshal_transform(cache, layout, h, c->msg, NULL);
++		next = marshal_handle_in_buffer_next_size(h);
++		used = marshal_handle_in_buffer_finish(h);
++		marshal_handle_free(h);
++		BARRIER(buf_copy);
++		t_copy[k] = now_us() - t0;
++		/* loan path: build the message around an uninitialized payload, then the producer writes into it */
++		t0 = now_us();
++		c->data->data = NULL; c->data->size = 0;
++		h = marshal_handle_create_in_buffer(&st, schema, buf_loan, cap);
++		marshal_transform(cache, layout, h, c->msg, NULL);
++		payload = marshal_allocation_allocate_raw(h, n, MARSHAL_TYPE_UINT8, &id, NULL, 0);
++		rc = marshal_pointer_root_set(h, "data", id);
++		c->data->data = src; c->data->size = n;
++		t_loan[k] = now_us() - t0;
++		t0 = now_us();
++		produce(payload, n, (uint32_t)k);
++		t_fill[k] = now_us() - t0;
++		used = marshal_handle_in_buffer_finish(h);
++		marshal_handle_free(h);
++		if(k == 0)
++		{
++			CHECK(payload != NULL && rc == MARSHAL_ARC_SUCCESS, "loan: payload allocated in buffer and linked (rc %d)", (int)rc);
++			CHECK(((size_t)payload & 63) == 0, "loan: payload 64-byte aligned (offset %zu)", (size_t)(payload - buf_loan));
++			CHECK(used == cap, "loan: finish ok");
++		}
++	}
++	/* both buffers now hold the last frame (k = iters - 1): compare after Marshal -> C */
++	CHECK(to_c(back, schema, layout, buf_copy, cap, out_copy) && to_c(back, schema, layout, buf_loan, cap, out_loan), "both messages verify and transform back to C");
++	{
++		rosidl_U8Seq *dc = (rosidl_U8Seq *)((uint8_t *)out_copy + ((uint8_t *)c->data - (uint8_t *)c->msg));
++		rosidl_U8Seq *dl = (rosidl_U8Seq *)((uint8_t *)out_loan + ((uint8_t *)c->data - (uint8_t *)c->msg));
++		std_msgs_Header *hc = out_copy, *hl = out_loan;
++		CHECK(dc->size == n && dl->size == n && !memcmp(dc->data, dl->data, n) && !memcmp(dl->data, src, n), "payload identical (%zu bytes)", dl->size);
++		CHECK(hc->stamp.sec == hl->stamp.sec && !strcmp(hc->frame_id.data, hl->frame_id.data), "header identical (frame_id \"%s\")", hl->frame_id.data);
++		if(!strcmp(c->name, "Image"))
++		{
++			sensor_msgs_Image *a = out_copy, *b = out_loan;
++			CHECK(a->height == b->height && a->width == b->width && a->step == b->step && !strcmp(a->encoding.data, b->encoding.data), "image fields identical (%ux%u %s)", b->width, b->height, b->encoding.data);
++		} else
++		{
++			sensor_msgs_PointCloud2 *a = out_copy, *b = out_loan;
++			CHECK(a->width == b->width && a->point_step == b->point_step && a->fields.size == b->fields.size && b->fields.size == 4 && !strcmp(b->fields.data[3].name.data, "intensity"), "cloud fields identical (%zu PointFields)", b->fields.size);
++		}
++	}
++	qsort(t_copy, iters, 8, cmpd); qsort(t_loan, iters, 8, cmpd); qsort(t_fill, iters, 8, cmpd);
++	printf("  info publish cost p50: copy path %.1f us | loan path %.2f us (+ producer writes in place %.1f us, which it does anyway)\n", t_copy[iters / 2], t_loan[iters / 2], t_fill[iters / 2]);
++	(void)next;
++	free(buf_copy); free(buf_loan);
++}
++
++int main(int argc, char **argv)
++{
++	int iters = argc > 1 ? atoi(argv[1]) : 50;
++	static sensor_msgs_Image img; static sensor_msgs_PointCloud2 cloud;
++	static sensor_msgs_PointField fields[4] = {{{"x", 1, 2}, 0, 7, 1}, {{"y", 1, 2}, 4, 7, 1}, {{"z", 1, 2}, 8, 7, 1}, {{"intensity", 9, 10}, 12, 7, 1}};
++	Case cases[2];
++	setvbuf(stdout, NULL, _IONBF, 0);
++	if(iters > 200) iters = 200;
++	img.header.stamp.sec = 42; img.header.frame_id.data = "camera_optical"; img.header.frame_id.size = 14; img.header.frame_id.capacity = 15;
++	img.height = 1080; img.width = 1920; img.encoding.data = "rgb8"; img.encoding.size = 4; img.encoding.capacity = 5; img.step = 1920 * 3;
++	img.data.size = img.data.capacity = 1920 * 1080 * 3; img.data.data = malloc(img.data.size);
++	cloud.header.stamp.sec = 7; cloud.header.frame_id.data = "lidar"; cloud.header.frame_id.size = 5; cloud.header.frame_id.capacity = 6;
++	cloud.height = 1; cloud.width = 262144; cloud.fields.data = fields; cloud.fields.size = cloud.fields.capacity = 4;
++	cloud.point_step = 16; cloud.row_step = 16 * 262144; cloud.is_dense = true;
++	cloud.data.size = cloud.data.capacity = 16 * 262144; cloud.data.data = malloc(cloud.data.size);
++	cases[0].name = "Image"; cases[0].schema = schema_image; cases[0].msg = &img; cases[0].data = &img.data; cases[0].c_size = sizeof img;
++	cases[1].name = "PointCloud2"; cases[1].schema = schema_pointcloud2; cases[1].msg = &cloud; cases[1].data = &cloud.data; cases[1].c_size = sizeof cloud;
++	run(&cases[0], iters);
++	run(&cases[1], iters);
++	printf("\n%d failure(s)\n", failures);
++	return failures != 0;
++}
+diff --git a/tests/many_alloc_test.c b/tests/many_alloc_test.c
+new file mode 100644
+index 0000000..c1a9096
+--- /dev/null
++++ b/tests/many_alloc_test.c
+@@ -0,0 +1,59 @@
++/* Patch 7 regression test: a message needing more than 1024 deferred allocations
++   (1500 items, each with its own string), transformed C struct -> Marshal -> C struct. */
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <stdint.h>
++#include "marshal.h"
++#include "marshal_inbuffer.h"
++#include <time.h>
++static double now_s(void){struct timespec t;clock_gettime(CLOCK_MONOTONIC,&t);return t.tv_sec+t.tv_nsec/1e9;}
++
++typedef struct { char *data; uint64_t size; } Str;
++typedef struct { Str name; uint32_t value; } Item;
++typedef struct { Item *data; uint64_t size; } Items;
++
++static const char *schema =
++	"struct{\n"
++	"	char *[name_size + 1]name;\n"
++	"	uint64 name_size;\n"
++	"	uint32 value;\n"
++	"}Item;\n"
++	"struct{\n"
++	"	Item *[items_size]items;\n"
++	"	uint64 items_size;\n"
++	"}root;\n";
++
++int main(int argc, char **argv)
++{
++	int n = argc > 1 ? atoi(argv[1]) : 1500, i, ok = 1;
++	Items m, back; char (*names)[16] = malloc(n * 16);
++	MarshalHandleHeader *layout = marshal_parser_from_c_code((char *)schema, 0, TRUE), *dst = marshal_parser_from_c_code((char *)schema, 0, FALSE);
++	void *to_m, *to_c;
++	setvbuf(stdout, NULL, _IONBF, 0);
++	m.size = n; m.data = calloc(n, sizeof(Item));
++	for(i = 0; i < n; i++) { snprintf(names[i], 16, "item_%d", i); m.data[i].name.data = names[i]; m.data[i].name.size = strlen(names[i]); m.data[i].value = i * 7; }
++	to_m = marshal_transform_create(layout, dst, TRUE, FALSE);
++	double t0 = now_s();
++	if(!to_m || !marshal_transform(to_m, layout, dst, (uint8 *)&m, NULL)) { printf("FAIL C -> Marshal (%d items)\n", n); return 1; }
++	printf("ok   C -> Marshal with %d items (%d+ allocations) %.3f s\n", n, n + 2, now_s() - t0); t0 = now_s();
++	memset(&back, 0, sizeof back);
++	to_c = marshal_transform_create(dst, layout, FALSE, TRUE);
++	if(!to_c || !marshal_transform(to_c, dst, layout, NULL, (uint8 *)&back)) { printf("FAIL Marshal -> C\n"); return 1; }
++	printf("     Marshal -> C %.3f s\n", now_s() - t0);
++	ok = back.size == (uint64_t)n && back.data != NULL;
++	for(i = 0; ok && i < n; i++)
++		ok = back.data[i].value == (uint32_t)(i * 7) && back.data[i].name.data && !strcmp(back.data[i].name.data, names[i]);
++	printf("%s round trip of all %d items\n", ok ? "ok  " : "FAIL", n);
++	{	/* publish path: build the same message in a caller-provided buffer */
++		size_t cap = marshal_handle_write_buffer_size(dst) + 4096, used; uint8 *buf = malloc(cap); MarshalHandleHeader st, *h;
++		t0 = now_s();
++		h = marshal_handle_create_in_buffer(&st, dst, buf, cap);
++		if(!h || !marshal_transform(to_m, layout, h, (uint8 *)&m, NULL)) { printf("FAIL in-buffer transform\n"); return 1; }
++		used = marshal_handle_in_buffer_finish(h);
++		printf("%s in-buffer C -> Marshal %.3f s (used %zu of %zu)\n", used ? "ok  " : "FAIL", now_s() - t0, used, cap);
++		ok = ok && used == cap;
++		marshal_handle_free(h); free(buf);
++	}
++	return !ok;
++}
+diff --git a/tests/probe_transform.c b/tests/probe_transform.c
+new file mode 100644
+index 0000000..8a553d8
+--- /dev/null
++++ b/tests/probe_transform.c
+@@ -0,0 +1,42 @@
++/* Isolate which schema constructs the C-memory -> Marshal transform handles. */
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <stdint.h>
++#include "marshal.h"
++static int run(const char *name, const char *schema, void *mem)
++{
++	MarshalHandleHeader *L = marshal_parser_from_c_code((char *)schema, 0, TRUE), *D = marshal_parser_from_c_code((char *)schema, 0, FALSE);
++	void *c; int ok;
++	if(!L || !D) { printf("%-22s parse FAIL\n", name); return 0; }
++	c = marshal_transform_create(L, D, TRUE, FALSE);
++	if(!c) { printf("%-22s compile FAIL\n", name); return 0; }
++	ok = marshal_transform(c, L, D, mem, NULL);
++	printf("%-22s transform %s\n", name, ok ? "OK" : "returned FALSE");
++	if(getenv("PRINT")) marshal_print(D, NULL, FALSE);
++	return ok;
++}
++int main(int argc, char **argv)
++{
++	int which = argc > 1 ? atoi(argv[1]) : 0;
++	setvbuf(stdout, NULL, _IONBF, 0);
++	if(which == 0 || which == 1) { struct { int32_t a; double b; } m = {5, 2.5};
++		run("scalars", "struct{\n int32 aaa;\n double bbb;\n}root;\n", &m); }
++	if(which == 0 || which == 2) { struct { struct { int32_t s; uint32_t n; } t; double x; } m = {{1, 2}, 3};
++		run("nested by value", "struct{\n int32 sss;\n uint32 nnn;\n}Time;\nstruct{\n Time stamp;\n double xxx;\n}root;\n", &m); }
++	if(which == 0 || which == 3) { struct { char *d; uint64_t len; } m = {"map", 3};
++		run("string [len] u64", "struct{\n char *[len]name;\n uint64 len;\n}root;\n", &m); }
++	if(which == 0 || which == 4) { struct { char *d; uint32_t len; } m = {"map", 3};
++		run("string [len] u32", "struct{\n char *[len]name;\n uint32 len;\n}root;\n", &m); }
++	if(which == 0 || which == 5) { struct { char *d; } m = {"map"};
++		run("string null-term", "struct{\n char *name;\n}root;\n", &m); }
++	if(which == 0 || which == 6) { struct { char *d; uint64_t len, cap; } m = {"map", 3, 4};
++		run("string len+cap", "struct{\n char *[len]name;\n uint64 len;\n uint64 cap;\n}root;\n", &m); }
++	if(which == 0 || which == 7) { uint8_t px[6] = {1,2,3,4,5,6}; struct { uint8_t *d; uint64_t len; } m = {px, 6};
++		run("u8 seq [len]", "struct{\n uint8 *[len]data;\n uint64 len;\n}root;\n", &m); }
++	if(which == 0 || which == 8) { struct { struct { int32_t s; uint32_t n; } t; char *d; uint64_t len; } m = {{1, 2}, "map", 3};
++		run("nested + string", "struct{\n int32 sss;\n uint32 nnn;\n}Time;\nstruct{\n Time stamp;\n char *[len]name;\n uint64 len;\n}root;\n", &m); }
++	if(which == 0 || which == 9) { struct { struct { struct { int32_t s; uint32_t n; } t; char *d; uint64_t len; } h; double x; } m = {{{1, 2}, "map", 3}, 4};
++		run("2-level nested+string", "struct{\n int32 sss;\n uint32 nnn;\n}Time;\nstruct{\n Time stamp;\n char *[len]name;\n uint64 len;\n}Header;\nstruct{\n Header header;\n double xxx;\n}root;\n", &m); }
++	return 0;
++}
+diff --git a/tests/ros_msgs.h b/tests/ros_msgs.h
+new file mode 100644
+index 0000000..410e7de
+--- /dev/null
++++ b/tests/ros_msgs.h
+@@ -0,0 +1,123 @@
++/* Test fixture (no ROS dependency). The canonical copy lives in the marshal_ros repository.
++   C structs laid out exactly like rosidl_generator_c output for the ROS 2 messages under test,
++   plus the equivalent Marshal schema text. Strings and sequences use rosidl's
++   {data, size, capacity} triple. */
++#ifndef ROS_MSGS_H
++#define ROS_MSGS_H
++#include <stdint.h>
++#include <stddef.h>
++#include <stdbool.h>
++
++typedef struct { char *data; size_t size; size_t capacity; } rosidl_String;
++typedef struct { uint8_t *data; size_t size; size_t capacity; } rosidl_U8Seq;
++
++typedef struct { int32_t sec; uint32_t nanosec; } builtin_interfaces_Time;
++typedef struct { builtin_interfaces_Time stamp; rosidl_String frame_id; } std_msgs_Header;
++
++typedef struct { double x, y, z; } geometry_msgs_Point;
++typedef struct { double x, y, z, w; } geometry_msgs_Quaternion;
++typedef struct { geometry_msgs_Point position; geometry_msgs_Quaternion orientation; } geometry_msgs_Pose;
++typedef struct { std_msgs_Header header; geometry_msgs_Pose pose; } geometry_msgs_PoseStamped;
++
++typedef struct {
++	std_msgs_Header header;
++	uint32_t height;
++	uint32_t width;
++	rosidl_String encoding;
++	uint8_t is_bigendian;
++	uint32_t step;
++	rosidl_U8Seq data;
++} sensor_msgs_Image;
++
++typedef struct { rosidl_String name; uint32_t offset; uint8_t datatype; uint32_t count; } sensor_msgs_PointField;
++typedef struct { sensor_msgs_PointField *data; size_t size; size_t capacity; } sensor_msgs_PointField_Seq;
++
++typedef struct {
++	std_msgs_Header header;
++	uint32_t height;
++	uint32_t width;
++	sensor_msgs_PointField_Seq fields;
++	bool is_bigendian;
++	uint32_t point_step;
++	uint32_t row_step;
++	rosidl_U8Seq data;
++	bool is_dense;
++} sensor_msgs_PointCloud2;
++
++#define SCHEMA_TIME_HEADER \
++	"struct{\n" \
++	"	int32 sec;\n" \
++	"	uint32 nanosec;\n" \
++	"}Time;\n" \
++	"struct{\n" \
++	"	Time stamp;\n" \
++	"	char *[frame_id_size + 1]frame_id;\n" \
++	"	uint64 frame_id_size;\n" \
++	"	uint64 frame_id_capacity;\n" \
++	"}Header;\n"
++
++static const char *schema_pose_stamped =
++	SCHEMA_TIME_HEADER
++	"struct{\n"
++	"	double x;\n"
++	"	double y;\n"
++	"	double z;\n"
++	"}Point;\n"
++	"struct{\n"
++	"	double x;\n"
++	"	double y;\n"
++	"	double z;\n"
++	"	double w;\n"
++	"}Quaternion;\n"
++	"struct{\n"
++	"	Point position;\n"
++	"	Quaternion orientation;\n"
++	"}Pose;\n"
++	"struct{\n"
++	"	Header header;\n"
++	"	Pose pose;\n"
++	"}root;\n";
++
++static const char *schema_image =
++	SCHEMA_TIME_HEADER
++	"struct{\n"
++	"	Header header;\n"
++	"	uint32 height;\n"
++	"	uint32 width;\n"
++	"	char *[encoding_size + 1]encoding;\n"
++	"	uint64 encoding_size;\n"
++	"	uint64 encoding_capacity;\n"
++	"	uint8 is_bigendian;\n"
++	"	uint32 step;\n"
++	"	uint8 *[data_size]data;\n"
++	"	uint64 data_size;\n"
++	"	uint64 data_capacity;\n"
++	"}root;\n";
++
++static const char *schema_pointcloud2 =
++	SCHEMA_TIME_HEADER
++	"struct{\n"
++	"	char *[name_size + 1]name;\n"
++	"	uint64 name_size;\n"
++	"	uint64 name_capacity;\n"
++	"	uint32 offset;\n"
++	"	uint8 datatype;\n"
++	"	uint32 count;\n"
++	"}PointField;\n"
++	"struct{\n"
++	"	Header header;\n"
++	"	uint32 height;\n"
++	"	uint32 width;\n"
++	"	PointField *[fields_size]fields;\n"
++	"	uint64 fields_size;\n"
++	"	uint64 fields_capacity;\n"
++	"	boolean is_bigendian;\n"
++	"	uint32 point_step;\n"
++	"	uint32 row_step;\n"
++	"	uint8 *[data_size]data;\n"
++	"	uint64 data_size;\n"
++	"	uint64 data_capacity;\n"
++	"	boolean is_dense;\n"
++	"}root;\n";
++
++#endif

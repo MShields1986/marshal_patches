@@ -1,0 +1,2 @@
+# Patches contain CRLF line endings from the upstream files. Do not convert line endings.
+*.patch -text

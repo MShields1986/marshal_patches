@@ -1,0 +1,135 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: MShields1986 <matthew.shields.1986@gmail.com>
+Date: Sun, 13 Dec 2026 01:45:46 +0000
+Subject: [PATCH 14/19] Fix by-value struct arrays converting only the first
+ element (P11)
+
+The memory layout packs a constant member vector ("Point p[3];") as a
+multiply factor in values[0], but the transform compiler reads member
+vector lengths from values[1]. Transforms between C structs and Marshal
+therefore allocated and converted a single element and silently dropped
+the rest (e.g. ROS fixed arrays of messages). Normalise the vector when
+unpacking the layout member. Adds tests/fixed_array_test.c.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01KYvZuTCttjaf1UC5SpvkzY
+---
+ README.md                             |  1 +
+ marshal_parser_create_memory_layout.c |  7 ++++
+ tests/CMakeLists.txt                  |  5 +--
+ tests/fixed_array_test.c              | 50 +++++++++++++++++++++++++++
+ 4 files changed, 61 insertions(+), 2 deletions(-)
+ create mode 100644 tests/fixed_array_test.c
+
+diff --git a/README.md b/README.md
+index 104313f..ace31bd 100644
+--- a/README.md
++++ b/README.md
+@@ -26,6 +26,7 @@ and run the tests. Each patch is its own commit, so the bug fixes can also be se
+ | P4 | bug | `1 < 31` instead of `1 << 31` in `marshal_handle_free` |
+ | P5 | bug | struct allocations not zeroed: stale heap bytes were serialized into messages |
+ | P7 | bug | stack buffer overflow in transforms with more than 1024 deferred allocations |
++| P11 | bug | by-value struct arrays (`Point p[3];`) converted only their first element |
+ | P6 | perf | no redundant `memset` of number arrays before converting into them |
+ | P8 | perf | native (memcpy) same-type conversions on little-endian targets |
+ | P9 | perf | hash index for the transform allocation list (O(n^2) -> O(n) in allocation count) |
+diff --git a/marshal_parser_create_memory_layout.c b/marshal_parser_create_memory_layout.c
+index 7cf47f7..f54332f 100644
+--- a/marshal_parser_create_memory_layout.c
++++ b/marshal_parser_create_memory_layout.c
+@@ -306,7 +306,14 @@ uint8 *marshal_parser_layout_member_unpack(uint8 *layout_instructions, MarshalPa
+ 	else
+ 		output->expression.type = MARSHAL_PCT_DISABLED;
+ 	if((header >> MARSHAL_LAYOUT_MEMBER_HEADER_BIT_VECTOR) & 0x1)
++	{
+ 		layout_instructions += marshal_parser_layout_create_compute_unpack(layout_instructions, &output->vector);
++		/* PATCH 11: a constant vector (e.g. a by-value struct array "Point p[3];") is packed as a multiply
++		   factor in values[0], but the transform compiler reads member vector lengths from values[1], so
++		   only the first element of by-value struct arrays was converted. */
++		if(output->vector.type == MARSHAL_PCT_FIXED_INTEGER)
++			output->vector.values.integer[1] = output->vector.mult ? output->vector.values.integer[0] : 1;
++	}
+ /*	else
+ 	{
+ 		output->vector.type = MARSHAL_PCT_FIXED_INTEGER;
+diff --git a/tests/CMakeLists.txt b/tests/CMakeLists.txt
+index 55d0387..5559a00 100644
+--- a/tests/CMakeLists.txt
++++ b/tests/CMakeLists.txt
+@@ -3,7 +3,7 @@ function(marshal_program name)
+ 	target_link_libraries(${name} PRIVATE marshal::marshal)
+ endfunction()
+ 
+-foreach(t inbuffer_test many_alloc_test loan_test probe_transform float_bench)
++foreach(t inbuffer_test many_alloc_test loan_test probe_transform fixed_array_test float_bench)
+ 	marshal_program(${t})
+ endforeach()
+ 
+@@ -12,9 +12,10 @@ add_test(NAME many_allocations_1023 COMMAND many_alloc_test 1023)
+ add_test(NAME many_allocations_1025 COMMAND many_alloc_test 1025)
+ add_test(NAME many_allocations_20000 COMMAND many_alloc_test 20000)
+ add_test(NAME loaned_publish COMMAND loan_test 3)
++add_test(NAME fixed_and_struct_arrays COMMAND fixed_array_test)
+ foreach(case RANGE 1 9)
+ 	add_test(NAME transform_probe_${case} COMMAND probe_transform ${case})
+ 	set_tests_properties(transform_probe_${case} PROPERTIES PASS_REGULAR_EXPRESSION "transform OK" FAIL_REGULAR_EXPRESSION "FAIL")
+ endforeach()
+ # The tests do not free every C-side string they get back from Marshal -> C transforms.
+-set_property(TEST many_allocations_1023 many_allocations_1025 many_allocations_20000 loaned_publish APPEND PROPERTY ENVIRONMENT "ASAN_OPTIONS=detect_leaks=0")
++set_property(TEST many_allocations_1023 many_allocations_1025 many_allocations_20000 loaned_publish fixed_and_struct_arrays APPEND PROPERTY ENVIRONMENT "ASAN_OPTIONS=detect_leaks=0")
+diff --git a/tests/fixed_array_test.c b/tests/fixed_array_test.c
+new file mode 100644
+index 0000000..e063a34
+--- /dev/null
++++ b/tests/fixed_array_test.c
+@@ -0,0 +1,50 @@
++/* Fixed-size arrays inside messages (ROS: float64[9] covariance, by-value struct arrays), plus bool,
++   sequences of strings and number sequences, round-tripped C -> Marshal -> serialized -> C.
++   PATCH 11 regression: by-value struct arrays used to convert only their first element. */
++#include <stdio.h>
++#include <string.h>
++#include <stdint.h>
++#include <stdbool.h>
++#include "marshal.h"
++
++typedef struct { char *data; size_t size, capacity; } Str;
++typedef struct { Str *data; size_t size, capacity; } StrSeq;
++typedef struct { double *data; size_t size, capacity; } F64Seq;
++typedef struct { double x, y, z; } Point;
++typedef struct { int32_t sec; uint32_t nanosec; } Time;
++typedef struct { Time stamp; Str frame_id; } Header;
++typedef struct { Header header; double cov[9]; Point pts[3]; bool flag; uint8_t c; StrSeq names; F64Seq pos; Point last; } Msg;
++
++static const char *schema =
++	"struct{\n int32 sec;\n uint32 nanosec;\n}Time;\n"
++	"struct{\n char *[size + 1]data;\n uint64 size;\n uint64 capacity;\n}String;\n"
++	"struct{\n Time stamp;\n String frame_id;\n}Header;\n"
++	"struct{\n double x;\n double y;\n double z;\n}Point;\n"
++	"struct{\n Header header;\n double cov[9];\n Point pts[3];\n bool flag;\n uint8 c;\n"
++	" String *[names_size]names;\n uint64 names_size;\n uint64 names_capacity;\n"
++	" double *[pos_size]pos;\n uint64 pos_size;\n uint64 pos_capacity;\n Point last;\n}root;\n";
++
++int main(void)
++{
++	Str nm[2] = {{"shoulder", 8, 9}, {"elbow", 5, 6}}; double pv[2] = {0.5, -1.5};
++	Msg m = {{{7, 8}, {"base_link", 9, 10}}, {1, 2, 3, 4, 5, 6, 7, 8, 9}, {{1, 2, 3}, {4, 5, 6}, {7, 8, 9}}, true, 200, {nm, 2, 2}, {pv, 2, 2}, {10, 11, 12}}, o;
++	MarshalHandleHeader *layout = marshal_parser_from_c_code((char *)schema, 0, TRUE), *sch = marshal_parser_from_c_code((char *)schema, 0, FALSE), st, *r;
++	void *to_m, *to_c; uint8 buf[4096]; size_t n; int i, ok = 1;
++	memset(&o, 0, sizeof o);
++	if(!layout || !sch) { printf("FAIL parse\n"); return 1; }
++	to_m = marshal_transform_create(layout, sch, TRUE, FALSE); to_c = marshal_transform_create(sch, layout, FALSE, TRUE);
++	if(!to_m || !to_c || !marshal_transform(to_m, layout, sch, (uint8 *)&m, NULL)) { printf("FAIL C -> Marshal\n"); return 1; }
++	n = marshal_handle_write_buffer_size(sch);
++	if(n > sizeof buf) { printf("FAIL size\n"); return 1; }
++	marshal_handle_write_buffer(sch, buf);
++	r = marshal_handle_create_static(&st, buf, n, MARSHAL_VL_VERIFY);
++	if(!r || !marshal_transform(to_c, r, layout, NULL, (uint8 *)&o)) { printf("FAIL Marshal -> C\n"); return 1; }
++	ok &= o.header.stamp.sec == 7 && o.header.stamp.nanosec == 8 && !strcmp(o.header.frame_id.data, "base_link") && o.header.frame_id.size == 9;
++	for(i = 0; i < 9; i++) ok &= o.cov[i] == i + 1;
++	for(i = 0; i < 3; i++) ok &= o.pts[i].x == 3 * i + 1 && o.pts[i].y == 3 * i + 2 && o.pts[i].z == 3 * i + 3;
++	ok &= o.flag && o.c == 200 && o.last.x == 10 && o.last.z == 12;
++	ok &= o.names.size == 2 && !strcmp(o.names.data[0].data, "shoulder") && o.names.data[0].size == 8 && !strcmp(o.names.data[1].data, "elbow");
++	ok &= o.pos.size == 2 && o.pos.data[0] == 0.5 && o.pos.data[1] == -1.5;
++	printf("%s fixed arrays, struct arrays, bool, string sequences round trip (pts[2] = %g %g %g)\n", ok ? "ok  " : "FAIL", o.pts[2].x, o.pts[2].y, o.pts[2].z);
++	return !ok;
++}

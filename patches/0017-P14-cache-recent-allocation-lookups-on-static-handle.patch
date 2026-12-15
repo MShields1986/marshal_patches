@@ -1,0 +1,135 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: MShields1986 <matthew.shields.1986@gmail.com>
+Date: Sun, 13 Dec 2026 11:22:18 +0000
+Subject: [PATCH 17/19] P14: cache recent allocation lookups on static handles
+
+The access API (marshal_*_index_get, marshal_text_index_get, ...) looks
+up the containing allocation on every call. While a reader walks the
+elements of a sequence, P13's forward hint has already moved past the
+sequence allocation, so every element access wrapped around the whole
+section and in-place reads stayed O(N^2): 199 ms for a 1000-transform
+TFMessage, 6.3 s for a 1000-marker MarkerArray.
+
+Static handles now keep 12 recent hits (id -> offset): 8 slots for the
+latest scan results, and 4 "sticky" slots that receive entries looked up
+again, replacing the sticky entry with the fewest hits. The parents a
+reader keeps returning to survive bursts of child lookups, and reads
+become linear (0.41 ms and 5.0 ms). Cached offsets are revalidated
+against the record's ID before use. Lookups of MARSHAL_ALLOCATION_NULL
+(e.g. empty strings) now return immediately instead of scanning the
+whole section.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01KYvZuTCttjaf1UC5SpvkzY
+---
+ README.md          |  1 +
+ marshal_handle.c   | 44 +++++++++++++++++++++++++++++++++++++++++++-
+ marshal_internal.h |  6 ++++++
+ 3 files changed, 50 insertions(+), 1 deletion(-)
+
+diff --git a/README.md b/README.md
+index 9ed93ab..1f24a48 100644
+--- a/README.md
++++ b/README.md
+@@ -29,6 +29,7 @@ and run the tests. Each patch is its own commit, so the bug fixes can also be se
+ | P11 | bug | by-value struct arrays (`Point p[3];`) converted only their first element |
+ | P12 | bug | in-line arrays over 256 bytes (`double c[36];`) were silently truncated, as the member size is stored in one byte; the parser now rejects them, and parser completion errors are no longer ignored |
+ | P13 | perf | allocation lookups scanned the whole allocation section from the start, making reads of messages with many allocations O(N²) (1000-element `TFMessage`: 67 ms copy-out); static handles now resume from the previous hit |
++| P14 | perf | the Marshal access API re-looks-up the parent allocation on every field access, which P13's forward hint had moved past (still O(N²): 6.3 s to read a 1000-marker `MarkerArray` in place); static handles now keep a small cache of recent hits with least-used eviction of re-used parents, and NULL lookups return immediately (now 5 ms) |
+ | P6 | perf | no redundant `memset` of number arrays before converting into them |
+ | P8 | perf | native (memcpy) same-type conversions on little-endian targets |
+ | P9 | perf | hash index for the transform allocation list (O(n^2) -> O(n) in allocation count) |
+diff --git a/marshal_handle.c b/marshal_handle.c
+index 9dce7c1..fa9f7fd 100644
+--- a/marshal_handle.c
++++ b/marshal_handle.c
+@@ -136,6 +136,11 @@ MarshalHandleHeader *marshal_handle_create_static(MarshalHandleHeader *stack_han
+ 				MARSHAL_HF_INVALID_HEADER_SIGNATURE;
+ 	h->memory_layout = FALSE;
+ 	h->allocation_find_hint = 0;
++	for(i = 0; i < MARSHAL_ALLOCATION_FIND_CACHE; i++)
++		h->allocation_find_cache_id[i] = 0;
++	for(i = 0; i < MARSHAL_ALLOCATION_FIND_CACHE_STICKY; i++)
++		h->allocation_find_cache_hits[i] = 0;
++	h->allocation_find_cache_next = MARSHAL_ALLOCATION_FIND_CACHE_STICKY;
+ 	h->pool_memory.used = h->pool_memory.allocated = size & ~0x80000000;
+ 	h->pool_memory.next = NULL;
+ #ifdef MARSHAL_VIRTUALIZATION_ENABLED
+@@ -911,15 +916,45 @@ uint8 *marshal_handle_parse_allocation_find(MarshalHandleHeader *h, uint32 conte
+ 	MarshalHandleSection *section;
+ 	uint32 id;
+ 	uint8 *data;
++	if(content_id == MARSHAL_ALLOCATION_NULL) /* PATCH 13: reserved NULL reference (e.g. an empty string); was a full scan */
++		return NULL;
+ 	section = &h->sections[MARSHAL_BT_ALLOCATION];
+ 	/* PATCH 13: every lookup used to scan the allocation section from the start, so reading a message
+ 	   with N allocations (e.g. a sequence of 1000 structs, each with nested allocations) cost O(N^2).
+ 	   In a static handle the records never move, so resume the scan where the previous lookup ended
+ 	   and wrap around: lookups made in (roughly) creation order become O(1) amortised. The hint is
+-	   only ever set to a record boundary. */
++	   only ever set to a record boundary. Readers also keep returning to parent allocations (a sequence
++	   while walking its elements), which the forward hint has moved past, so the last few hits are also
++	   kept in a small cache that is checked first. */
+ 	if((h->flags & MARSHAL_HF_STATIC_DATA) && section->inserts == NULL && section->size != 0)
+ 	{
+ 		size_t start, pos;
++		uint c;
++		if(content_id != 0)
++			for(c = 0; c < MARSHAL_ALLOCATION_FIND_CACHE; c++)
++				if(h->allocation_find_cache_id[c] == content_id && h->allocation_find_cache_offset[c] < section->size)
++				{
++					data = &section->base_pointer[h->allocation_find_cache_offset[c]];
++					if(MARSHAL_PACK_ALLOCATION_ID_GET(data) == content_id)
++					{
++						if(c < MARSHAL_ALLOCATION_FIND_CACHE_STICKY)
++						{
++							if(h->allocation_find_cache_hits[c] < 0x7FFFFFFF)
++								h->allocation_find_cache_hits[c]++;
++						}else /* looked up again: promote over the least used sticky entry, so the parents a reader keeps returning to (a sequence while walking its elements) survive bursts of child lookups */
++						{
++							uint s, least = 0;
++							for(s = 1; s < MARSHAL_ALLOCATION_FIND_CACHE_STICKY; s++)
++								if(h->allocation_find_cache_hits[s] < h->allocation_find_cache_hits[least])
++									least = s;
++							h->allocation_find_cache_id[least] = content_id;
++							h->allocation_find_cache_offset[least] = h->allocation_find_cache_offset[c];
++							h->allocation_find_cache_hits[least] = 1;
++							h->allocation_find_cache_id[c] = 0;
++						}
++						return data;
++					}
++				}
+ 		start = pos = h->allocation_find_hint < section->size ? h->allocation_find_hint : 0;
+ 		do
+ 		{
+@@ -928,6 +963,13 @@ uint8 *marshal_handle_parse_allocation_find(MarshalHandleHeader *h, uint32 conte
+ 			if(MARSHAL_PACK_ALLOCATION_ID_GET(data) == content_id)
+ 			{
+ 				h->allocation_find_hint = pos + add < section->size ? pos + add : 0;
++				if(content_id != 0 && pos <= 0xFFFFFFFF)
++				{
++					h->allocation_find_cache_id[h->allocation_find_cache_next] = content_id;
++					h->allocation_find_cache_offset[h->allocation_find_cache_next] = (uint32)pos;
++					if(++h->allocation_find_cache_next == MARSHAL_ALLOCATION_FIND_CACHE)
++						h->allocation_find_cache_next = MARSHAL_ALLOCATION_FIND_CACHE_STICKY;
++				}
+ 				return data;
+ 			}
+ 			if(add == 0)
+diff --git a/marshal_internal.h b/marshal_internal.h
+index a88ddc2..4657acb 100644
+--- a/marshal_internal.h
++++ b/marshal_internal.h
+@@ -148,6 +148,12 @@ typedef struct{
+ #endif
+ 	uint32 aligned_allocations; /* PATCH 10: number of allocations placed with MARSHAL_HF_ALIGN_ALLOCATIONS eligibility (only maintained when that flag is set) */
+ 	size_t allocation_find_hint; /* PATCH 13: offset in the allocation section where the next lookup starts (static handles only) */
++#define MARSHAL_ALLOCATION_FIND_CACHE_STICKY 4 /* slots [0, STICKY) hold allocations that were looked up again (parents) */
++#define MARSHAL_ALLOCATION_FIND_CACHE 12 /* slots [STICKY, CACHE) hold the most recent scan results */
++	uint32 allocation_find_cache_id[MARSHAL_ALLOCATION_FIND_CACHE]; /* PATCH 13: recently found allocations (static handles only), 0 = empty */
++	uint32 allocation_find_cache_offset[MARSHAL_ALLOCATION_FIND_CACHE];
++	uint32 allocation_find_cache_hits[MARSHAL_ALLOCATION_FIND_CACHE_STICKY]; /* sticky slots: the one with the fewest hits is replaced */
++	uint32 allocation_find_cache_next;
+ 	MarshalPoolHeader pool_memory; /* must always be last */
+ }MarshalHandleHeader;
+ 

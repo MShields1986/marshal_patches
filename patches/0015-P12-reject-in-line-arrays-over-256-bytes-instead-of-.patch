@@ -1,0 +1,135 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: MShields1986 <matthew.shields.1986@gmail.com>
+Date: Sun, 13 Dec 2026 10:56:54 +0000
+Subject: [PATCH 15/19] P12: reject in-line arrays over 256 bytes instead of
+ truncating them
+
+A struct member stores its in-line byte size minus one in a single byte
+(MARSHAL_MPLO_VECTOR), and every member header bit is already in use, so
+"double covariance[36];" (288 bytes) was silently stored as 32 bytes and
+only 4 elements survived a transform. The format cannot represent larger
+in-line members without a wire change, so the parser now reports an error
+for them. marshal_parser_complete() failures were also ignored by its only
+caller; they now fail the parse.
+
+Adds tests/inline_array_limit_test.c.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01KYvZuTCttjaf1UC5SpvkzY
+---
+ README.md                       |  1 +
+ marshal_parser.c                | 14 +++++++++++-
+ tests/CMakeLists.txt            |  3 ++-
+ tests/inline_array_limit_test.c | 38 +++++++++++++++++++++++++++++++++
+ 4 files changed, 54 insertions(+), 2 deletions(-)
+ create mode 100644 tests/inline_array_limit_test.c
+
+diff --git a/README.md b/README.md
+index ace31bd..e158561 100644
+--- a/README.md
++++ b/README.md
+@@ -27,6 +27,7 @@ and run the tests. Each patch is its own commit, so the bug fixes can also be se
+ | P5 | bug | struct allocations not zeroed: stale heap bytes were serialized into messages |
+ | P7 | bug | stack buffer overflow in transforms with more than 1024 deferred allocations |
+ | P11 | bug | by-value struct arrays (`Point p[3];`) converted only their first element |
++| P12 | bug | in-line arrays over 256 bytes (`double c[36];`) were silently truncated, as the member size is stored in one byte; the parser now rejects them, and parser completion errors are no longer ignored |
+ | P6 | perf | no redundant `memset` of number arrays before converting into them |
+ | P8 | perf | native (memcpy) same-type conversions on little-endian targets |
+ | P9 | perf | hash index for the transform allocation list (O(n^2) -> O(n) in allocation count) |
+diff --git a/marshal_parser.c b/marshal_parser.c
+index 7b2575d..729e0e4 100644
+--- a/marshal_parser.c
++++ b/marshal_parser.c
+@@ -390,6 +390,17 @@ boolean marshal_parser_vector_expression(MarshalParserMember *members, uint memb
+ 			{	
+ 				members[i].vector.expression = NULL;
+ 				members[i].vector.value = (uint64)integer_value[0];
++				/* PATCH 12: a struct member stores its in-line byte size minus one in a single byte
++				   (MARSHAL_MPLO_VECTOR), so in-line number/text arrays larger than 256 bytes (e.g.
++				   "double covariance[36];") were silently truncated to (size & 255). Reject them. */
++				if(members[i].type < MARSHAL_TYPE_CUSTOM_ID_START && members[i].indirection_expressions == NULL && !MARSHAL_TYPE_IS_POINTER(members[i].type) &&
++					(members[i].vector.value << marshal_type_shift[members[i].type]) > 256)
++				{
++					printf("Marshal ERROR: in-line array \"");
++					marshal_parser_print(members[i].name);
++					printf("\" is %llu bytes; Marshal struct members are limited to 256 bytes (use a pointer array or split it)\n", (unsigned long long)(members[i].vector.value << marshal_type_shift[members[i].type]));
++					return FALSE;
++				}
+ 			}else
+ 			{
+ 				members[i].vector.value = 1;
+@@ -844,7 +855,8 @@ boolean marshal_parser(char *text, MarshalParseBuffers *buffers)
+ 					++member_count;
+ 				else if(m == member_buffer)
+ 				{
+-					marshal_parser_complete(m, member_count, buffers);
++					if(!marshal_parser_complete(m, member_count, buffers)) /* PATCH 12: failures were ignored */
++						return FALSE;
+ 					member_count = 0;
+ 				}
+ 			}
+diff --git a/tests/CMakeLists.txt b/tests/CMakeLists.txt
+index 5559a00..082ec93 100644
+--- a/tests/CMakeLists.txt
++++ b/tests/CMakeLists.txt
+@@ -3,7 +3,7 @@ function(marshal_program name)
+ 	target_link_libraries(${name} PRIVATE marshal::marshal)
+ endfunction()
+ 
+-foreach(t inbuffer_test many_alloc_test loan_test probe_transform fixed_array_test float_bench)
++foreach(t inbuffer_test many_alloc_test loan_test probe_transform fixed_array_test inline_array_limit_test float_bench)
+ 	marshal_program(${t})
+ endforeach()
+ 
+@@ -13,6 +13,7 @@ add_test(NAME many_allocations_1025 COMMAND many_alloc_test 1025)
+ add_test(NAME many_allocations_20000 COMMAND many_alloc_test 20000)
+ add_test(NAME loaned_publish COMMAND loan_test 3)
+ add_test(NAME fixed_and_struct_arrays COMMAND fixed_array_test)
++add_test(NAME inline_array_limit COMMAND inline_array_limit_test)
+ foreach(case RANGE 1 9)
+ 	add_test(NAME transform_probe_${case} COMMAND probe_transform ${case})
+ 	set_tests_properties(transform_probe_${case} PROPERTIES PASS_REGULAR_EXPRESSION "transform OK" FAIL_REGULAR_EXPRESSION "FAIL")
+diff --git a/tests/inline_array_limit_test.c b/tests/inline_array_limit_test.c
+new file mode 100644
+index 0000000..8d23b74
+--- /dev/null
++++ b/tests/inline_array_limit_test.c
+@@ -0,0 +1,38 @@
++/* PATCH 12 regression: in-line arrays up to 256 bytes round-trip; larger ones are rejected by the
++   parser instead of being silently truncated to (bytes & 255). */
++#include <stdio.h>
++#include <string.h>
++#include "marshal.h"
++
++static int round_trip(int n)
++{
++	char schema[128]; double in[32], out[32]; int i;
++	MarshalHandleHeader *l, *s; void *to_m, *to_c;
++	snprintf(schema, sizeof schema, "struct{\n\tdouble c[%d];\n}root;\n", n);
++	for(i = 0; i < n; i++) { in[i] = i + 1; out[i] = 0; }
++	l = marshal_parser_from_c_code(schema, 0, TRUE); s = marshal_parser_from_c_code(schema, 0, FALSE);
++	if(!l || !s) { printf("double[%d]: parse failed\n", n); return 1; }
++	to_m = marshal_transform_create(l, s, TRUE, FALSE); to_c = marshal_transform_create(s, l, FALSE, TRUE);
++	marshal_transform(to_m, l, s, (uint8 *)in, NULL); marshal_transform(to_c, s, l, NULL, (uint8 *)out);
++	marshal_transform_destroy(to_m); marshal_transform_destroy(to_c); marshal_handle_free(l); marshal_handle_free(s);
++	if(memcmp(in, out, n * sizeof(double))) { printf("double[%d]: content mismatch\n", n); return 1; }
++	return 0;
++}
++static int rejected(const char *schema)
++{
++	MarshalHandleHeader *h = marshal_parser_from_c_code((char *)schema, 0, FALSE);
++	if(h) { printf("not rejected: %s\n", schema); marshal_handle_free(h); return 1; }
++	return 0;
++}
++int main(void)
++{
++	int bad = 0;
++	bad += round_trip(1) + round_trip(31) + round_trip(32);
++	bad += rejected("struct{\n\tdouble c[33];\n}root;\n");
++	bad += rejected("struct{\n\tdouble c[36];\n}In;\nstruct{\n\tIn p;\n}root;\n");
++	bad += rejected("struct{\n\tuint8 b[257];\n}root;\n");
++	bad += rejected("struct{\n\tchar t[300];\n}root;\n");
++	if(marshal_parser_from_c_code("struct{\n\tuint8 b[256];\n\tdouble *[n]d;\n\tuint32 n;\n}root;\n", 0, FALSE) == NULL) { printf("uint8[256] / pointer array wrongly rejected\n"); bad++; }
++	printf("%s\n", bad ? "FAIL" : "inline_array_limit_test: ok");
++	return bad != 0;
++}
